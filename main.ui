@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>MainWindow</class>
+ <widget class="QMainWindow" name="MainWindow">
+  <property name="geometry"><rect><x>0</x><y>0</y><width>1280</width><height>720</height></rect></property>
+  <property name="minimumSize"><size><width>900</width><height>600</height></size></property>
+  <property name="windowTitle"><string>BookAMed</string></property>
+  <property name="styleSheet"><string notr="true">
+QMainWindow { background-color: #E9F1ED; }
+QWidget#centralwidget { border-image: url(bg_clean.png) 0 0 0 0 stretch stretch; }
+* { font-family: &quot;Futura&quot;, &quot;Century Gothic&quot;, &quot;Segoe UI&quot;, sans-serif; font-size: 11pt; color: #24413A; }
+QLabel { background: transparent; border: none; }
+QPushButton { background-color: rgba(255,255,255,205); border: 1px solid #B9CFC3; border-radius: 8px; padding: 6px 14px; }
+QPushButton:hover { background-color: #DDEBE3; border-color: #4E8F76; }
+QPushButton:pressed { background-color: #CFE5DA; }
+QPushButton:disabled { color: #93A79E; background-color: rgba(255,255,255,120); }
+QLineEdit, QDateEdit, QDateTimeEdit, QComboBox, QPlainTextEdit, QTextEdit { background-color: rgba(255,255,255,235); border: 1px solid #C9DDD2; border-radius: 6px; padding: 5px 8px; selection-background-color: #CFE5DA; selection-color: #24413A; }
+QLineEdit:focus, QDateEdit:focus, QDateTimeEdit:focus, QComboBox:focus, QPlainTextEdit:focus, QTextEdit:focus { border: 1px solid #4E8F76; }
+QLineEdit[readOnly=&quot;true&quot;], QTextEdit[readOnly=&quot;true&quot;] { background-color: #E9F1ED; }
+QComboBox QAbstractItemView { background-color: white; selection-background-color: #CFE5DA; selection-color: #24413A; border: 1px solid #C9DDD2; }
+QCheckBox { spacing: 8px; background: transparent; }
+QRadioButton { spacing: 8px; padding: 7px 12px; background-color: rgba(255,255,255,190); border: 1px solid #C9DDD2; border-radius: 8px; }
+QRadioButton:checked { background-color: #CFE5DA; border: 1px solid #4E8F76; }
+QRadioButton:disabled { color: #93A79E; background-color: rgba(233,241,237,200); }
+QTableWidget { background-color: rgba(255,255,255,225); alternate-background-color: rgba(233,241,237,200); border: 1px solid #C9DDD2; border-radius: 8px; gridline-color: #E5EDE9; selection-background-color: #CFE5DA; selection-color: #24413A; }
+QTableWidget::item { padding: 4px 6px; }
+QHeaderView::section { background-color: #E9F1ED; border: none; border-bottom: 1px solid #C9DDD2; padding: 8px 6px; font-weight: bold; }
+QTabWidget::pane { border: 1px solid #C9DDD2; border-radius: 8px; background-color: rgba(255,255,255,170); }
+QTabBar::tab { background: #E9F1ED; border: 1px solid #C9DDD2; border-bottom: none; padding: 8px 20px; margin-right: 3px; border-top-left-radius: 8px; border-top-right-radius: 8px; }
+QTabBar::tab:selected { background: white; }
+QScrollBar:vertical { background: transparent; width: 12px; margin: 0; }
+QScrollBar::handle:vertical { background: #B9D0C4; border-radius: 6px; min-height: 30px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar:horizontal { background: transparent; height: 12px; margin: 0; }
+QScrollBar::handle:horizontal { background: #B9D0C4; border-radius: 6px; min-width: 30px; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QMessageBox { background-color: #F4F8F6; }
+
+QWidget#centralwidget { border-image: url(&quot;ChatGPT Image Sep 13, 2026, 05_15_14 PM.png&quot;) 0 0 0 0 stretch stretch; }
+</string></property>
+  <widget class="QWidget" name="centralwidget">
+   <layout class="QHBoxLayout" name="layout_10" stretch="11,9"><property name="spacing"><number>0</number></property><property name="leftMargin"><number>60</number></property><property name="topMargin"><number>40</number></property><property name="rightMargin"><number>60</number></property><property name="bottomMargin"><number>40</number></property><item><layout class="QVBoxLayout" name="layout_8" stretch="3,0,0,0,0,3,3"><property name="spacing"><number>8</number></property><property name="leftMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property><item><spacer name="spacer_1"><property name="orientation"><enum>Qt::Vertical</enum></property><property name="sizeType"><enum>QSizePolicy::Expanding</enum></property><property name="sizeHint" stdset="0"><size><width>20</width><height>20</height></size></property></spacer></item><item><widget class="QLabel" name="label_2"><property name="text"><string>Welcome to BookAMed</string></property><property name="alignment"><set>Qt::AlignmentFlag::AlignCenter</set></property><property name="styleSheet"><string notr="true">font-size: 34pt; font-weight: 600;</string></property></widget></item><item><widget class="QLabel" name="label_3"><property name="text"><string>Your Health, Our Priority</string></property><property name="alignment"><set>Qt::AlignmentFlag::AlignCenter</set></property><property name="styleSheet"><string notr="true">font-size: 15pt; color: #5B766B;</string></property></widget></item><item><spacer name="spacer_2"><property name="orientation"><enum>Qt::Vertical</enum></property><property name="sizeType"><enum>QSizePolicy::Fixed</enum></property><property name="sizeHint" stdset="0"><size><width>20</width><height>24</height></size></property></spacer></item><item><layout class="QHBoxLayout" name="layout_5"><property name="spacing"><number>22</number></property><property name="leftMargin"><number>0</number></property><property name="topMargin"><number>0</number></property><property name="rightMargin"><number>0</number></property><property name="bottomMargin"><number>0</number></property><item><spacer name="spacer_3"><property name="orientation"><enum>Qt::Horizontal</enum></property><property name="sizeType"><enum>QSizePolicy::Expanding</enum></property><property name="sizeHint" stdset="0"><size><width>20</width><height>20</height></size></property></spacer></item><item><widget class="QPushButton" name="signButton"><property name="text"><string>Signup</string></property><property name="minimumSize"><size><width>190</width><height>52</height></size></property><property name="maximumSize"><size><width>190</width><height>16777215</height></size></property></widget></item><item><widget class="QPushButton" name="logButton"><property name="text"><string>Login</string></property><property name="styleSheet"><string notr="true">QPushButton { background-color: #4E8F76; color: white; border: 1px solid #3F7A63; font-weight: bold; }QPushButton:hover { background-color: #3F7A63; }QPushButton:pressed { background-color: #336651; }QPushButton:disabled { background-color: #A9C4B8; color: white; }</string></property><property name="minimumSize"><size><width>190</width><height>52</height></size></property><property name="maximumSize"><size><width>190</width><height>16777215</height></size></property></widget></item><item><spacer name="spacer_4"><property name="orientation"><enum>Qt::Horizontal</enum></property><property name="sizeType"><enum>QSizePolicy::Expanding</enum></property><property name="sizeHint" stdset="0"><size><width>20</width><height>20</height></size></property></spacer></item></layout></item><item><spacer name="spacer_6"><property name="orientation"><enum>Qt::Vertical</enum></property><property name="sizeType"><enum>QSizePolicy::Expanding</enum></property><property name="sizeHint" stdset="0"><size><width>20</width><height>20</height></size></property></spacer></item><item><spacer name="spacer_7"><property name="orientation"><enum>Qt::Vertical</enum></property><property name="sizeType"><enum>QSizePolicy::Expanding</enum></property><property name="sizeHint" stdset="0"><size><width>20</width><height>20</height></size></property></spacer></item></layout></item><item><spacer name="spacer_9"><property name="orientation"><enum>Qt::Horizontal</enum></property><property name="sizeType"><enum>QSizePolicy::Expanding</enum></property><property name="sizeHint" stdset="0"><size><width>20</width><height>20</height></size></property></spacer></item></layout>
+  </widget>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

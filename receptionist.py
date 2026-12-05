@@ -1,0 +1,640 @@
+from PyQt6 import QtWidgets, uic
+from PyQt6.QtCore import QDate
+from PyQt6.QtGui import QFont
+from PyQt6.QtWidgets import QHeaderView, QMessageBox, QTableWidgetItem
+import pyodbc
+
+server = r'localhost\SQLEXPRESS'
+database = 'ClinicDB'
+use_windows_authentication = True
+username = 'sa'
+password = 'Fall2022.dbms'
+
+if use_windows_authentication:
+    connection_string = f'DRIVER={{ODBC Driver 17 for SQL Server}};SERVER={server};DATABASE={database};Trusted_Connection=yes;'
+else:
+    connection_string = f'DRIVER={{ODBC Driver 17 for SQL Server}};SERVER={server};DATABASE={database};UID={username};PWD={password}'
+
+
+class ReceptionistWindow(QtWidgets.QMainWindow):
+    def __init__(self, cnic, name, on_logout):
+        super(ReceptionistWindow, self).__init__()
+        self.cnic = cnic
+        self.name = name
+        self.on_logout = on_logout
+
+        uic.loadUi('Receptionist.ui', self)
+
+        # the "Book an Appointment" button (bookbtn) is now part of Receptionist.ui
+
+        self.welcome.setText("Good Morning " + self.name)
+        self.populate_app()
+
+        self.logout.clicked.connect(self.go_logout)
+        self.bookbtn.clicked.connect(self.open_book)
+        self.paybtn.clicked.connect(self.open_payment)
+        self.vitalsbtn.clicked.connect(self.open_vitals)
+        self.detailsbtn.clicked.connect(self.open_details)
+        self.cancelbtn.clicked.connect(self.open_cancel)
+
+    def populate_app(self):
+        connection = pyodbc.connect(connection_string)
+        cursor = connection.cursor()
+
+        cursor.execute("""SELECT a.appointment_id, a.patient_id, pu.full_name, du.full_name, s.start_time, a.status
+                          FROM APPOINTMENT a
+                          JOIN APPOINTMENT_SLOT s ON s.slot_id = a.slot_id
+                          JOIN DOCTOR_SCHEDULE d ON d.schedule_id = s.schedule_id
+                          JOIN USERS pu ON pu.cnic = a.patient_id
+                          JOIN USERS du ON du.cnic = d.doctor_id
+                          WHERE s.slot_date = CONVERT(DATE, GETDATE())
+                          ORDER BY s.start_time""")
+        rows = cursor.fetchall()
+
+        cursor.execute("SELECT COUNT(*) FROM INVOICE WHERE payment_status = 'pending'")
+        pending = cursor.fetchone()[0]
+        connection.close()
+
+        self.app_table.setRowCount(0)
+        completed = 0
+        for row_index, row_data in enumerate(rows):
+            self.app_table.insertRow(row_index)
+            values = [row_data[0], row_data[1], row_data[2], row_data[3],
+                      row_data[4].strftime("%I:%M %p"), row_data[5]]
+            for col_index, cell_data in enumerate(values):
+                self.app_table.setItem(row_index, col_index, QTableWidgetItem(str(cell_data)))
+            if row_data[5] == 'completed':
+                completed += 1
+
+        header = self.app_table.horizontalHeader()
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+
+        self.lbl_today_count.setText(str(len(rows)))
+        self.lbl_completed_count.setText(str(completed))
+        self.lbl_pending_count.setText(str(pending))
+
+    def process_payment(self):
+        selected_row = self.app_table.currentRow()
+        if selected_row < 0:
+            QMessageBox.information(self, "Process Payment", "Please select an appointment first.")
+            return
+
+        appointment_id = int(self.app_table.item(selected_row, 0).text())
+        patient_name = self.app_table.item(selected_row, 2).text()
+
+        connection = pyodbc.connect(connection_string)
+        cursor = connection.cursor()
+        cursor.execute("""SELECT i.invoice_id, i.total_amount, i.payment_status
+                          FROM INVOICE i
+                          JOIN CONSULTATION c ON c.consultation_id = i.consultation_id
+                          WHERE c.appointment_id = ?""", (appointment_id,))
+        invoice = cursor.fetchone()
+
+        if invoice is None:
+            connection.close()
+            QMessageBox.information(self, "Process Payment", "There is no invoice for this appointment yet.")
+            return
+        if invoice[2] != 'pending':
+            connection.close()
+            QMessageBox.information(self, "Process Payment", "This invoice has already been paid.")
+            return
+
+        answer = QMessageBox.question(
+            self, "Confirm payment",
+            f"Collect {invoice[1]:.2f} from {patient_name}?")
+        if answer != QMessageBox.StandardButton.Yes:
+            connection.close()
+            return
+
+        try:
+            cursor.execute("""UPDATE INVOICE SET payment_status = 'paid', cleared_by = ?
+                              WHERE invoice_id = ? AND payment_status = 'pending'""",
+                           (self.cnic, invoice[0]))
+            if cursor.rowcount == 0:
+                connection.rollback()
+                connection.close()
+                QMessageBox.warning(self, "Process Payment", "This invoice was just cleared by someone else.")
+                self.populate_app()
+                return
+            connection.commit()
+        except Exception as e:
+            connection.rollback()
+            connection.close()
+            QMessageBox.critical(self, "Database error", f"The payment was not saved.\n\n{e}")
+            return
+
+        connection.close()
+        QMessageBox.information(self, "Payment received", "The invoice has been marked as paid.")
+        self.populate_app()
+
+    def open_book(self):
+        self.book_form = BookAppointment(self.cnic, self.name, self.on_logout)
+        self.book_form.show()
+        self.close()
+
+    def open_vitals(self):
+        selected_row = self.app_table.currentRow()
+        if selected_row < 0:
+            QMessageBox.information(self, "Add Vitals", "Please select an appointment first.")
+            return
+        appointment_id = self.app_table.item(selected_row, 0).text()
+        patient_cnic = self.app_table.item(selected_row, 1).text()
+        patient_name = self.app_table.item(selected_row, 2).text()
+        self.vitals_form = VitalsWindow(self.cnic, self.name, self.on_logout,
+                                        appointment_id, patient_cnic, patient_name)
+        self.vitals_form.show()
+        self.close()
+
+    def open_details(self):
+        selected_row = self.app_table.currentRow()
+        if selected_row < 0:
+            QMessageBox.information(self, "Appointment Details", "Please select an appointment first.")
+            return
+        appointment_id = int(self.app_table.item(selected_row, 0).text())
+        self.details_form = AppointmentDetails(self.cnic, self.name, self.on_logout, appointment_id)
+        self.details_form.show()
+        self.close()
+
+    def open_cancel(self):
+        selected_row = self.app_table.currentRow()
+        if selected_row < 0:
+            QMessageBox.information(self, "Cancel Appointment", "Please select an appointment first.")
+            return
+        if self.app_table.item(selected_row, 5).text() != 'scheduled':
+            QMessageBox.information(self, "Cancel Appointment", "Only scheduled appointments can be cancelled.")
+            return
+        appointment_id = int(self.app_table.item(selected_row, 0).text())
+        self.cancel_form = CancelAppointment(self.cnic, self.name, self.on_logout, appointment_id)
+        self.cancel_form.show()
+        self.close()
+
+    def open_payment(self):
+        selected_row = self.app_table.currentRow()
+        if selected_row < 0:
+            QMessageBox.information(self, "Process Payment", "Please select an appointment first.")
+            return
+        appointment_id = int(self.app_table.item(selected_row, 0).text())
+
+        connection = pyodbc.connect(connection_string)
+        cursor = connection.cursor()
+
+        select_query = """SELECT i.invoice_id, i.payment_status
+                          FROM INVOICE i
+                          JOIN CONSULTATION c ON c.consultation_id = i.consultation_id
+                          WHERE c.appointment_id = ?"""
+        cursor.execute(select_query, (appointment_id,))
+        invoice = cursor.fetchone()
+        connection.close()
+
+        if invoice is None:
+            QMessageBox.information(self, "Process Payment",
+                                    "There is no invoice yet.\nIt is created when the doctor completes the consultation.")
+            return
+        if invoice[1] != 'pending':
+            QMessageBox.information(self, "Process Payment", "This invoice has already been paid.")
+            return
+
+        self.payment_form = PaymentWindow(self.cnic, self.name, self.on_logout, invoice[0])
+        self.payment_form.show()
+        self.close()
+
+    def go_logout(self):
+        self.on_logout()
+        self.close()
+
+
+class BookAppointment(QtWidgets.QMainWindow):
+    def __init__(self, cnic, name, on_logout):
+        super(BookAppointment, self).__init__()
+        self.cnic = cnic
+        self.name = name
+        self.on_logout = on_logout
+
+        uic.loadUi('book_appointment.ui', self)
+
+        today = QDate.currentDate()
+        self.date_edit.setMinimumDate(today)
+        self.date_edit.setDate(today)
+        self.date_edit.setCalendarPopup(True)
+
+        self.slot_layout = QtWidgets.QGridLayout(self.frame_slots)
+
+        self.p_cnic.editingFinished.connect(self.find_patient)
+        self.cmb_specialization.currentIndexChanged.connect(self.load_doctors)
+        self.cmb_doctor.currentIndexChanged.connect(self.load_slots)
+        self.date_edit.dateChanged.connect(self.load_slots)
+        self.bookbtn.clicked.connect(self.book_appointment)
+        self.backbtn.clicked.connect(self.go_back)
+
+        self.load_specializations()
+        self.load_slots()
+
+    def get_patient(self, patient_cnic):
+        connection = pyodbc.connect(connection_string)
+        cursor = connection.cursor()
+        cursor.execute("""SELECT u.full_name
+                          FROM USERS u
+                          JOIN PATIENT p ON p.patient_id = u.cnic
+                          WHERE u.cnic = ?""", (patient_cnic,))
+        row = cursor.fetchone()
+        connection.close()
+        if row is None:
+            return None
+        return row[0]
+
+    def find_patient(self):
+        patient_cnic = self.p_cnic.text().strip()
+        if patient_cnic == "":
+            self.p_name.setText("")
+            return
+        patient_name = self.get_patient(patient_cnic)
+        if patient_name is None:
+            self.p_name.setText("Patient not found")
+        else:
+            self.p_name.setText(patient_name)
+
+    def load_specializations(self):
+        self.cmb_specialization.blockSignals(True)
+        self.cmb_specialization.clear()
+        self.cmb_specialization.addItem("Select Specialization", None)
+
+        connection = pyodbc.connect(connection_string)
+        cursor = connection.cursor()
+        cursor.execute("SELECT specialization_id, name FROM SPECIALIZATION ORDER BY name")
+        for row in cursor.fetchall():
+            self.cmb_specialization.addItem(row[1], row[0])
+        connection.close()
+
+        self.cmb_specialization.blockSignals(False)
+        self.load_doctors()
+
+    def load_doctors(self):
+        spec_id = self.cmb_specialization.currentData()
+        self.cmb_doctor.blockSignals(True)
+        self.cmb_doctor.clear()
+        self.cmb_doctor.addItem("Select Doctor", None)
+
+        if spec_id is not None:
+            connection = pyodbc.connect(connection_string)
+            cursor = connection.cursor()
+            cursor.execute("""SELECT d.doctor_id, u.full_name
+                              FROM DOCTOR d
+                              JOIN USERS u ON u.cnic = d.doctor_id
+                              WHERE d.specialization_id = ? AND d.status = 'active'
+                              ORDER BY u.full_name""", (spec_id,))
+            for row in cursor.fetchall():
+                self.cmb_doctor.addItem(row[1], row[0])
+            connection.close()
+
+        self.cmb_doctor.blockSignals(False)
+        self.load_slots()
+
+    def load_slots(self):
+        while self.slot_layout.count():
+            widget = self.slot_layout.takeAt(0).widget()
+            widget.setParent(None)
+            widget.deleteLater()
+
+        doctor_id = self.cmb_doctor.currentData()
+        if doctor_id is None:
+            self.slot_layout.addWidget(QtWidgets.QLabel("Choose a doctor to see slots"), 0, 0)
+            return
+
+        slot_date = self.date_edit.date().toPyDate()
+        connection = pyodbc.connect(connection_string)
+        cursor = connection.cursor()
+        cursor.execute("""SELECT s.slot_id, s.start_time, s.status
+                          FROM APPOINTMENT_SLOT s
+                          JOIN DOCTOR_SCHEDULE sc ON sc.schedule_id = s.schedule_id
+                          WHERE sc.doctor_id = ? AND s.slot_date = ?
+                            AND s.status IN ('available', 'booked')
+                          ORDER BY s.start_time""", (doctor_id, slot_date))
+        rows = cursor.fetchall()
+        connection.close()
+
+        if not rows:
+            self.slot_layout.addWidget(QtWidgets.QLabel("No slots on this date"), 0, 0)
+            return
+
+        for i, row in enumerate(rows):
+            text = row[1].strftime("%I:%M %p")
+            if row[2] == 'booked':
+                text += " (Booked)"
+            button = QtWidgets.QRadioButton(text)
+            button.setProperty("slot_id", row[0])
+            button.setEnabled(row[2] == 'available')
+            self.slot_layout.addWidget(button, i // 3, i % 3)
+
+    def book_appointment(self):
+        patient_cnic = self.p_cnic.text().strip()
+        if patient_cnic == "":
+            QMessageBox.information(self, "Book Appointment", "Please enter the patient's CNIC.")
+            return
+        patient_name = self.get_patient(patient_cnic)
+        if patient_name is None:
+            QMessageBox.warning(self, "Book Appointment", "No registered patient was found with this CNIC.")
+            return
+        self.p_name.setText(patient_name)
+
+        if self.cmb_doctor.currentData() is None:
+            QMessageBox.information(self, "Book Appointment", "Please choose a specialization and a doctor.")
+            return
+
+        slot_id = None
+        for button in self.frame_slots.findChildren(QtWidgets.QRadioButton):
+            if button.isChecked():
+                slot_id = button.property("slot_id")
+                slot_text = button.text()
+        if slot_id is None:
+            QMessageBox.information(self, "Book Appointment", "Please pick a time slot.")
+            return
+
+        answer = QMessageBox.question(
+            self, "Confirm appointment",
+            f"Book the {slot_text} slot with {self.cmb_doctor.currentText()} for {patient_name}?")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        slot_date = self.date_edit.date().toPyDate()
+        ticket = f"T-{slot_date:%Y%m%d}-{slot_id:05d}"
+
+        connection = pyodbc.connect(connection_string)
+        cursor = connection.cursor()
+        try:
+            cursor.execute("UPDATE APPOINTMENT_SLOT SET status = 'booked' "
+                           "WHERE slot_id = ? AND status = 'available'", (slot_id,))
+            if cursor.rowcount == 0:
+                connection.rollback()
+                connection.close()
+                QMessageBox.warning(self, "Book Appointment",
+                                    "Sorry, this slot was just taken. Please choose another one.")
+                self.load_slots()
+                return
+            cursor.execute("""INSERT INTO APPOINTMENT (ticket_number, slot_id, patient_id, status, created_at)
+                              VALUES (?, ?, ?, 'scheduled', GETDATE())""", (ticket, slot_id, patient_cnic))
+            connection.commit()
+        except Exception as e:
+            connection.rollback()
+            connection.close()
+            QMessageBox.critical(self, "Database error", f"The appointment was not saved.\n\n{e}")
+            return
+
+        connection.close()
+        QMessageBox.information(self, "Booked", f"The appointment is confirmed.\nTicket number: {ticket}")
+        self.load_slots()
+
+    def go_back(self):
+        self.back_form = ReceptionistWindow(self.cnic, self.name, self.on_logout)
+        self.back_form.show()
+        self.close()
+
+
+class VitalsWindow(QtWidgets.QMainWindow):
+    def __init__(self, cnic, name, on_logout, appointment_id, patient_cnic, patient_name):
+        super(VitalsWindow, self).__init__()
+        self.cnic = cnic
+        self.name = name
+        self.on_logout = on_logout
+
+        uic.loadUi('Vitals.ui', self)
+
+        self.appt_id.setText(str(appointment_id))
+        self.patient_id.setText(str(patient_cnic))
+        self.patient_name.setText(str(patient_name))
+
+        self.backbtn.clicked.connect(self.go_back)
+        self.savebtn.clicked.connect(self.save_vitals)
+        self.clearbtn.clicked.connect(self.clear_form)
+
+    def go_back(self):
+        self.back_form = ReceptionistWindow(self.cnic, self.name, self.on_logout)
+        self.back_form.show()
+        self.close()
+
+    def clear_form(self):
+        self.bp_sys.clear()
+        self.bp_dia.clear()
+        self.pulse.clear()
+        self.temp.clear()
+        self.spo2.clear()
+        self.resp.clear()
+        self.weight.clear()
+        self.height.clear()
+        self.notes.clear()
+        self.bp_sys.setFocus()
+
+    def save_vitals(self):
+        try:
+            systolic = int(self.bp_sys.text())
+            diastolic = int(self.bp_dia.text())
+            pulse = int(self.pulse.text())
+            temperature = float(self.temp.text())
+            spo2 = int(self.spo2.text())
+            resp = int(self.resp.text())
+            weight = float(self.weight.text())
+            height = float(self.height.text())
+        except ValueError:
+            QMessageBox.warning(self, "Add Vitals", "Please fill in every vital with a valid number.")
+            return
+
+        connection = pyodbc.connect(connection_string)
+        cursor = connection.cursor()
+
+        insert_query = """
+        INSERT INTO VITALS (appointment_id, temperature_c, systolic_bp, diastolic_bp,
+                            heart_rate, oxygen_saturation, weight_kg, height_cm, recorded_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, GETDATE())
+        """
+        cursor.execute(insert_query, (int(self.appt_id.text()), temperature, systolic, diastolic,
+                                      pulse, spo2, weight, height))
+        connection.commit()
+        connection.close()
+
+        summary = (f"Patient: {self.patient_name.text()}\n"
+                   f"BP: {systolic}/{diastolic} mmHg    Pulse: {pulse} bpm\n"
+                   f"Temperature: {temperature} \u00b0C    SpO2: {spo2} %\n"
+                   f"Resp. Rate: {resp} /min    Weight: {weight} kg    Height: {height} cm")
+        self.confirm_form = VitalsConfirmWindow(self.cnic, self.name, self.on_logout, summary)
+        self.confirm_form.show()
+        self.close()
+
+
+class VitalsConfirmWindow(QtWidgets.QMainWindow):
+    def __init__(self, cnic, name, on_logout, summary):
+        super(VitalsConfirmWindow, self).__init__()
+        self.cnic = cnic
+        self.name = name
+        self.on_logout = on_logout
+
+        uic.loadUi('vitals_confirm.ui', self)
+
+        self.lbl_summary.setText(summary)
+
+        self.okbtn.clicked.connect(self.go_back)
+
+    def go_back(self):
+        self.back_form = ReceptionistWindow(self.cnic, self.name, self.on_logout)
+        self.back_form.show()
+        self.close()
+
+
+class AppointmentDetails(QtWidgets.QMainWindow):
+    def __init__(self, cnic, name, on_logout, appointment_id):
+        super(AppointmentDetails, self).__init__()
+        self.cnic = cnic
+        self.name = name
+        self.on_logout = on_logout
+
+        uic.loadUi('appointment_details.ui', self)
+
+        connection = pyodbc.connect(connection_string)
+        cursor = connection.cursor()
+
+        select_query = """SELECT a.ticket_number, a.appointment_id, a.status, a.created_at,
+                                 pu.full_name, a.patient_id, du.full_name, sp.name,
+                                 s.slot_date, s.start_time
+                          FROM APPOINTMENT a
+                          JOIN APPOINTMENT_SLOT s ON s.slot_id = a.slot_id
+                          JOIN DOCTOR_SCHEDULE d ON d.schedule_id = s.schedule_id
+                          JOIN USERS pu ON pu.cnic = a.patient_id
+                          JOIN USERS du ON du.cnic = d.doctor_id
+                          JOIN DOCTOR doc ON doc.doctor_id = d.doctor_id
+                          JOIN SPECIALIZATION sp ON sp.specialization_id = doc.specialization_id
+                          WHERE a.appointment_id = ?"""
+        cursor.execute(select_query, (appointment_id,))
+        row = cursor.fetchone()
+        connection.close()
+
+        self.ticket.setText(str(row[0]))
+        self.appt_id.setText(str(row[1]))
+        self.status.setText(str(row[2]).capitalize())
+        self.booked_on.setText(row[3].strftime("%d %b %Y, %I:%M %p"))
+        self.patient_name.setText(str(row[4]))
+        self.patient_id.setText(str(row[5]))
+        self.doctor.setText(str(row[6]))
+        self.specialization.setText(str(row[7]))
+        self.slot_date.setText(row[8].strftime("%d %b %Y"))
+        self.slot_time.setText(row[9].strftime("%I:%M %p"))
+
+        self.backbtn.clicked.connect(self.go_back)
+
+    def go_back(self):
+        self.back_form = ReceptionistWindow(self.cnic, self.name, self.on_logout)
+        self.back_form.show()
+        self.close()
+
+
+class CancelAppointment(QtWidgets.QMainWindow):
+    def __init__(self, cnic, name, on_logout, appointment_id):
+        super(CancelAppointment, self).__init__()
+        self.cnic = cnic
+        self.name = name
+        self.on_logout = on_logout
+        self.appointment_id = appointment_id
+
+        uic.loadUi('cancel_appointment.ui', self)
+
+        connection = pyodbc.connect(connection_string)
+        cursor = connection.cursor()
+
+        select_query = """SELECT a.ticket_number, pu.full_name, du.full_name, s.slot_date, s.start_time
+                          FROM APPOINTMENT a
+                          JOIN APPOINTMENT_SLOT s ON s.slot_id = a.slot_id
+                          JOIN DOCTOR_SCHEDULE d ON d.schedule_id = s.schedule_id
+                          JOIN USERS pu ON pu.cnic = a.patient_id
+                          JOIN USERS du ON du.cnic = d.doctor_id
+                          WHERE a.appointment_id = ?"""
+        cursor.execute(select_query, (appointment_id,))
+        row = cursor.fetchone()
+        connection.close()
+
+        self.appt_id.setText(str(appointment_id))
+        self.ticket.setText(str(row[0]))
+        self.patient_name.setText(str(row[1]))
+        self.doctor.setText(str(row[2]))
+        self.slot_date.setText(row[3].strftime("%d %b %Y"))
+        self.slot_time.setText(row[4].strftime("%I:%M %p"))
+
+        self.confirmbtn.clicked.connect(self.cancel_appointment)
+        self.keepbtn.clicked.connect(self.go_back)
+        self.backbtn.clicked.connect(self.go_back)
+
+    def cancel_appointment(self):
+        connection = pyodbc.connect(connection_string)
+        cursor = connection.cursor()
+
+        cursor.execute("UPDATE APPOINTMENT_SLOT SET status = 'available' "
+                       "WHERE slot_id = (SELECT slot_id FROM APPOINTMENT WHERE appointment_id = ?)",
+                       (self.appointment_id,))
+        cursor.execute("UPDATE APPOINTMENT SET status = 'cancelled' WHERE appointment_id = ?",
+                       (self.appointment_id,))
+        connection.commit()
+        connection.close()
+
+        QMessageBox.information(self, "Cancelled", "The appointment has been cancelled.")
+        self.go_back()
+
+    def go_back(self):
+        self.back_form = ReceptionistWindow(self.cnic, self.name, self.on_logout)
+        self.back_form.show()
+        self.close()
+
+
+class PaymentWindow(QtWidgets.QMainWindow):
+    def __init__(self, cnic, name, on_logout, invoice_id):
+        super(PaymentWindow, self).__init__()
+        self.cnic = cnic
+        self.name = name
+        self.on_logout = on_logout
+        self.invoice_id = invoice_id
+
+        uic.loadUi('payment.ui', self)
+
+        connection = pyodbc.connect(connection_string)
+        cursor = connection.cursor()
+
+        select_query = """SELECT i.invoice_id, a.ticket_number, pu.full_name, du.full_name,
+                                 s.slot_date, i.payment_status, i.total_amount
+                          FROM INVOICE i
+                          JOIN CONSULTATION c ON c.consultation_id = i.consultation_id
+                          JOIN APPOINTMENT a ON a.appointment_id = c.appointment_id
+                          JOIN APPOINTMENT_SLOT s ON s.slot_id = a.slot_id
+                          JOIN DOCTOR_SCHEDULE d ON d.schedule_id = s.schedule_id
+                          JOIN USERS pu ON pu.cnic = a.patient_id
+                          JOIN USERS du ON du.cnic = d.doctor_id
+                          WHERE i.invoice_id = ?"""
+        cursor.execute(select_query, (invoice_id,))
+        row = cursor.fetchone()
+        connection.close()
+
+        self.invoice_no.setText(str(row[0]))
+        self.ticket.setText(str(row[1]))
+        self.patient_name.setText(str(row[2]))
+        self.doctor.setText(str(row[3]))
+        self.slot_date.setText(row[4].strftime("%d %b %Y"))
+        self.status.setText(str(row[5]).capitalize())
+        self.amount.setText(f"{row[6]:.2f}")
+
+        self.paidbtn.clicked.connect(self.mark_paid)
+        self.closebtn.clicked.connect(self.go_back)
+        self.backbtn.clicked.connect(self.go_back)
+
+    def mark_paid(self):
+        connection = pyodbc.connect(connection_string)
+        cursor = connection.cursor()
+
+        update_query = """UPDATE INVOICE SET payment_status = 'paid', cleared_by = ?
+                          WHERE invoice_id = ? AND payment_status = 'pending'"""
+        cursor.execute(update_query, (self.cnic, self.invoice_id))
+        connection.commit()
+        connection.close()
+
+        QMessageBox.information(self, "Payment received", "The invoice has been marked as paid.")
+        self.go_back()
+
+    def go_back(self):
+        self.back_form = ReceptionistWindow(self.cnic, self.name, self.on_logout)
+        self.back_form.show()
+        self.close()
