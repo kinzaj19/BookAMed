@@ -1,6 +1,7 @@
 # doctor.py - everything the doctor can do lives here.
 # main.py only imports Doctor from this file and opens it after a doctor logs in.
 from PyQt6 import QtWidgets, uic
+from PyQt6 import QtWidgets, QtCore, uic
 from PyQt6.QtWidgets import QTableWidgetItem, QMessageBox
 
 # main.py hands over its database connection right after connecting:
@@ -236,15 +237,46 @@ class Follow(QtWidgets.QMainWindow):
         self.on_logout = on_logout
 
         uic.loadUi('set_followup.ui', self)
+        now = QtCore.QDateTime.currentDateTime()
+        self.dateTimeEdit.setCalendarPopup(True)
+        self.dateTimeEdit.setMinimumDateTime(now)
+        self.dateTimeEdit.setDateTime(now.addDays(7))
 
         self.back.clicked.connect(self.go_back)
+        self.pushButton.clicked.connect(self.set_followup)
+
+    def set_followup(self):
+        follow_date = self.dateTimeEdit.dateTime()
+        remarks = self.plainTextEdit.toPlainText().strip()
+
+        if follow_date <= QtCore.QDateTime.currentDateTime():
+            QMessageBox.warning(self, "Invalid Date",
+                                "The follow-up date must be in the future.")
+            return
+
+        try:
+            cursor.execute("""
+                INSERT INTO FOLLOW_UP (consultation_id, tentative_date, remarks)
+                VALUES (?, ?, ?)
+            """, (self.consultation_id, follow_date.toPyDateTime(), remarks or None))
+            connection.commit()
+
+        except Exception as e:
+            connection.rollback()
+            QMessageBox.critical(self, "Database Error", str(e))
+            return
+
+        QMessageBox.information(
+            self, "Follow-up Set",
+            "Follow-up scheduled for " + follow_date.toString("dd MMM yyyy, hh:mm AP") + "."
+        )
+        self.go_back()
 
     def go_back(self):
 
         self.go_back = Doctor(self.CNIC, self.name, self.on_logout)
         self.go_back.show()
         self.close()
-
 
 class Prescription(QtWidgets.QMainWindow):
     def __init__(self, CNIC, name, consultation_id, on_logout):
@@ -347,23 +379,104 @@ class Prescription(QtWidgets.QMainWindow):
         self.close()
 
 
-class Past_Con(QtWidgets.QMainWindow):
-    def __init__(self,CNIC,name,on_logout):
-        # Call the inherited classes __init__ method
-        super(Past_Con, self).__init__()
+class PrescriptionList(QtWidgets.QDialog):
+    def __init__(self, consultation_id, patient_name, rows, parent=None):
+        super(PrescriptionList, self).__init__(parent)
+        self.setWindowTitle(f"Prescriptions - Consultation {consultation_id}")
+        self.resize(820, 420)
 
-        # Load the .ui file
-        self.CNIC=CNIC
-        self.name=name
-        self.on_logout=on_logout
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(12)
+
+        title = QtWidgets.QLabel(f"Consultation {consultation_id} - {patient_name}")
+        title.setStyleSheet("font-size: 13pt; font-weight: bold;")
+        layout.addWidget(title)
+
+        headers = ["Medicine", "Dosage", "Frequency", "Duration", "Instructions"]
+        table = QtWidgets.QTableWidget(len(rows), len(headers))
+        table.setHorizontalHeaderLabels(headers)
+        table.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setAlternatingRowColors(True)
+        table.setShowGrid(False)
+        table.verticalHeader().setVisible(False)
+        table.verticalHeader().setDefaultSectionSize(38)
+        for r, row in enumerate(rows):
+            for c, value in enumerate(row):
+                table.setItem(r, c, QTableWidgetItem("" if value is None else str(value)))
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        header.setStretchLastSection(True)
+        layout.addWidget(table)
+
+        close_btn = QtWidgets.QPushButton("Close")
+        close_btn.setMinimumHeight(40)
+        close_btn.clicked.connect(self.accept)
+        layout.addWidget(close_btn, alignment=QtCore.Qt.AlignmentFlag.AlignRight)
+
+
+class Past_Con(QtWidgets.QMainWindow):
+    def __init__(self, CNIC, name, on_logout):
+        super(Past_Con, self).__init__()
+        self.CNIC = CNIC
+        self.name = name
+        self.on_logout = on_logout
         uic.loadUi('past_con.ui', self)
         self.back.clicked.connect(self.go_back)
-        
+        self.view_pres.clicked.connect(self.view_prescriptions)
+        self.populate_consultations()
+
+    def populate_consultations(self):
+        sql_query = """select c.consultation_id, a.patient_id, u.full_name, c.diagnosis, c.notes
+                        from CONSULTATION c, APPOINTMENT a, APPOINTMENT_SLOT s, DOCTOR_SCHEDULE d, USERS u
+                        where c.appointment_id = a.appointment_id
+                          and a.slot_id = s.slot_id
+                          and s.schedule_id = d.schedule_id
+                          and a.patient_id = u.cnic
+                          and d.doctor_id = ?
+                        order by c.consultation_id desc"""
+        cursor.execute(sql_query, (self.CNIC,))
+        result = cursor.fetchall()
+        self.app_table.setRowCount(0)
+        for row_index, row_data in enumerate(result):
+            self.app_table.insertRow(row_index)
+            for col_index, cell_data in enumerate(row_data):
+                text = "" if cell_data is None else str(cell_data)
+                item = QTableWidgetItem(text)
+                item.setToolTip(text)   # hover to read long diagnosis / notes
+                self.app_table.setItem(row_index, col_index, item)
+        self.app_table.resizeColumnsToContents()
+
+    def view_prescriptions(self):
+        row = self.app_table.currentRow()
+        if row == -1:
+            QMessageBox.warning(self, "No Consultation Selected",
+                                "Please select a consultation first.")
+            return
+
+        consultation_id = self.app_table.item(row, 0).text()
+        patient_name = self.app_table.item(row, 2).text()
+
+        cursor.execute("""
+            SELECT item_name, dosage, frequency, duration, instructions
+            FROM PRESCRIPTION_ITEM
+            WHERE consultation_id = ?
+        """, (consultation_id,))
+        rows = cursor.fetchall()
+
+        if not rows:
+            QMessageBox.information(self, "No Prescriptions",
+                                    "No prescription has been added for this consultation yet.")
+            return
+
+        dialog = PrescriptionList(consultation_id, patient_name, rows, self)
+        dialog.exec()
+
     def go_back(self):
-        self.go_back = Doctor(self.CNIC,self.name,self.on_logout)
+        self.go_back = Doctor(self.CNIC, self.name, self.on_logout)
         self.go_back.show()
         self.close()
-
 
 class Add_Cons(QtWidgets.QMainWindow):
     def __init__(self, CNIC, name, appointment_id, on_logout):
