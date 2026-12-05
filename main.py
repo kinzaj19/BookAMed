@@ -14,7 +14,7 @@ import admin
 from admin import Admin
 import app_theme
 
-server = 'DESKTOP-FOGDF63\SQLEXPRESS'
+server = 'localhost\SQLEXPRESS'
 database = 'ClinicDB'  # Name of your Northwind database
 use_windows_authentication = True  # Set to True to use Windows Authentication
 username = 'sa'  # Specify a username if not using Windows Authentication

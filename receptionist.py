@@ -3,6 +3,7 @@ from PyQt6.QtCore import QDate
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import QHeaderView, QMessageBox, QTableWidgetItem
 import pyodbc
+import bill
 
 server = r'localhost\SQLEXPRESS'
 database = 'ClinicDB'
@@ -33,6 +34,7 @@ class ReceptionistWindow(QtWidgets.QMainWindow):
         self.logout.clicked.connect(self.go_logout)
         self.bookbtn.clicked.connect(self.open_book)
         self.paybtn.clicked.connect(self.open_payment)
+        self.billbtn.clicked.connect(self.open_bill)
         self.vitalsbtn.clicked.connect(self.open_vitals)
         self.detailsbtn.clicked.connect(self.open_details)
         self.cancelbtn.clicked.connect(self.open_cancel)
@@ -198,6 +200,23 @@ class ReceptionistWindow(QtWidgets.QMainWindow):
 
         self.payment_form = PaymentWindow(self.cnic, self.name, self.on_logout, invoice[0])
         self.payment_form.show()
+        self.close()
+
+    def open_bill(self):
+        selected_row = self.app_table.currentRow()
+        if selected_row < 0:
+            QMessageBox.information(self, "Patient Bill", "Please select an appointment first.")
+            return
+        appointment_id = int(self.app_table.item(selected_row, 0).text())
+
+        invoice_id = bill.get_invoice_id(connection_string, appointment_id)
+        if invoice_id is None:
+            QMessageBox.information(self, "Patient Bill",
+                                    "There is no invoice yet.\nIt is created when the doctor completes the consultation.")
+            return
+
+        self.bill_form = bill.BillWindow(self.cnic, self.name, self.on_logout, invoice_id, connection_string)
+        self.bill_form.show()
         self.close()
 
     def go_logout(self):
@@ -618,6 +637,7 @@ class PaymentWindow(QtWidgets.QMainWindow):
         self.amount.setText(f"{row[6]:.2f}")
 
         self.paidbtn.clicked.connect(self.mark_paid)
+        self.billbtn.clicked.connect(self.open_bill)
         self.closebtn.clicked.connect(self.go_back)
         self.backbtn.clicked.connect(self.go_back)
 
@@ -631,8 +651,18 @@ class PaymentWindow(QtWidgets.QMainWindow):
         connection.commit()
         connection.close()
 
-        QMessageBox.information(self, "Payment received", "The invoice has been marked as paid.")
-        self.go_back()
+        answer = QMessageBox.question(
+            self, "Payment received",
+            "The invoice has been marked as paid.\n\nOpen the bill to print or save it for the patient?")
+        if answer == QMessageBox.StandardButton.Yes:
+            self.open_bill()
+        else:
+            self.go_back()
+
+    def open_bill(self):
+        self.bill_form = bill.BillWindow(self.cnic, self.name, self.on_logout, self.invoice_id, connection_string)
+        self.bill_form.show()
+        self.close()
 
     def go_back(self):
         self.back_form = ReceptionistWindow(self.cnic, self.name, self.on_logout)
