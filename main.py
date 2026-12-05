@@ -139,7 +139,7 @@ class Login(QtWidgets.QMainWindow):
                 if role=="doctor":
                     self.open_doctor(CNIC,name)
                 elif role=="admin":
-                    self.open_admin()
+                    self.open_admin(CNIC)
                 elif role=="patient":
                     self.open_patient(CNIC,name)
                 elif role=="receptionist":
@@ -153,9 +153,9 @@ class Login(QtWidgets.QMainWindow):
         doctor_window = Doctor(CNIC,name,show_start_screen)
         doctor_window.show()
         self.close()
-    def open_admin(self):
+    def open_admin(self,CNIC):
         global admin_window
-        admin_window = Admin(show_start_screen)
+        admin_window = Admin(show_start_screen,CNIC)
         admin_window.show()
         self.close()
 
