@@ -581,6 +581,21 @@ class Add_Cons(QtWidgets.QMainWindow):
             if cursor.rowcount != 1:
                 raise Exception("Appointment status could not be updated.")
 
+            # close this patient's earlier pending follow-ups with this doctor
+            cursor.execute("""
+                UPDATE f
+                SET f.status = 'completed'
+                FROM FOLLOW_UP f
+                JOIN CONSULTATION c ON c.consultation_id = f.consultation_id
+                JOIN APPOINTMENT a ON a.appointment_id = c.appointment_id
+                JOIN APPOINTMENT_SLOT s ON s.slot_id = a.slot_id
+                JOIN DOCTOR_SCHEDULE d ON d.schedule_id = s.schedule_id
+                WHERE f.status = 'pending'
+                  AND d.doctor_id = ?
+                  AND c.consultation_id <> ?
+                  AND a.patient_id = (SELECT patient_id FROM APPOINTMENT WHERE appointment_id = ?)
+            """, (self.CNIC, consultation_id, self.app1))
+
             connection.commit()
 
             QMessageBox.information(
