@@ -1,5 +1,6 @@
 from PyQt6 import QtWidgets, uic
 from PyQt6.QtCore import QDate
+from datetime import datetime
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import QHeaderView, QMessageBox, QTableWidgetItem
 import pyodbc
@@ -109,7 +110,7 @@ class ReceptionistWindow(QtWidgets.QMainWindow):
             return
 
         try:
-            cursor.execute("""UPDATE INVOICE SET payment_status = 'paid', cleared_by = ?
+            cursor.execute("""UPDATE INVOICE SET payment_status = 'paid', paid_at = GETDATE(), cleared_by = ?
                               WHERE invoice_id = ? AND payment_status = 'pending'""",
                            (self.cnic, invoice[0]))
             if cursor.rowcount == 0:
@@ -358,7 +359,7 @@ class BookAppointment(QtWidgets.QMainWindow):
             return
 
         slot_date = self.date_edit.date().toPyDate()
-        ticket = f"T-{slot_date:%Y%m%d}-{slot_id:05d}"
+        ticket = f"T-{slot_date:%Y%m%d}-{slot_id:05d}-{datetime.now():%H%M%S}"
 
         connection = pyodbc.connect(connection_string)
         cursor = connection.cursor()
@@ -625,7 +626,7 @@ class PaymentWindow(QtWidgets.QMainWindow):
         connection = pyodbc.connect(connection_string)
         cursor = connection.cursor()
 
-        update_query = """UPDATE INVOICE SET payment_status = 'paid', cleared_by = ?
+        update_query = """UPDATE INVOICE SET payment_status = 'paid', paid_at = GETDATE(), cleared_by = ?
                           WHERE invoice_id = ? AND payment_status = 'pending'"""
         cursor.execute(update_query, (self.cnic, self.invoice_id))
         connection.commit()

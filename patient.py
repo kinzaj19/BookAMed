@@ -1,5 +1,7 @@
 from PyQt6 import QtWidgets, uic
 from PyQt6.QtCore import QDate
+from datetime import datetime
+from html import escape
 from PyQt6.QtWidgets import QMessageBox
 
 
@@ -47,11 +49,13 @@ class PatientWindow(QtWidgets.QMainWindow):
         self.date_h.setDate(QDate.currentDate())
         self.chk_h_date.toggled.connect(self.date_h.setEnabled)
         self.btn_add_history.clicked.connect(self.add_history)
+        self.btn_cancel_appt.clicked.connect(self.cancel_appointment)
 
         # starting data
         self.load_specializations()
         self.load_slots()
         self.load_next_appointment()
+        self.load_dashboard_cards()
 
     def load_profile(self):
         cursor = self.connection.cursor()
@@ -173,7 +177,7 @@ class PatientWindow(QtWidgets.QMainWindow):
 
         # save booking 
         slot_date = self.date_edit.date().toPyDate()
-        ticket = f"T-{slot_date:%Y%m%d}-{slot_id:05d}"
+        ticket = f"T-{slot_date:%Y%m%d}-{slot_id:05d}-{datetime.now():%H%M%S}"
         cursor = self.connection.cursor()
         try:
             cursor.execute("UPDATE APPOINTMENT_SLOT SET status = 'booked' "
@@ -246,7 +250,116 @@ class PatientWindow(QtWidgets.QMainWindow):
             self.tbl_appointments.setItem(r, 3, QtWidgets.QTableWidgetItem(row[3]))
             self.tbl_appointments.setItem(r, 4, QtWidgets.QTableWidgetItem(row[4]))
             self.tbl_appointments.setItem(r, 5, QtWidgets.QTableWidgetItem(row[5]))
-        self.tbl_appointments.setColumnWidth(0, 150)   
+        self.tbl_appointments.setColumnWidth(0, 150)  
+
+    def load_dashboard_cards(self):
+        # fills Due Payment, Past Visits and Upcoming Follow-up cards
+        cursor = self.connection.cursor()
+
+        # unpaid invoices 
+        cursor.execute("""SELECT ISNULL(SUM(i.total_amount), 0), COUNT(*)
+                          FROM INVOICE i
+                          JOIN CONSULTATION c ON c.consultation_id = i.consultation_id
+                          JOIN APPOINTMENT a ON a.appointment_id = c.appointment_id
+                          WHERE a.patient_id = ? AND i.payment_status = 'pending'""", (self.cnic,))
+        total, count = cursor.fetchone()
+        if count == 0:
+            due_text = "Nothing due<br><span style='font-size:9pt;'>You are all paid up</span>"
+        else:
+            due_text = f"Rs. {total:,.0f}<br><span style='font-size:9pt;'>Pay at the reception desk</span>"
+        self.lbl_due.setText(f"<b>Due Payment</b><br><br>{due_text}")
+
+        # number of completed visits
+        cursor.execute("SELECT COUNT(*) FROM APPOINTMENT WHERE patient_id = ? AND status = 'completed'",
+                       (self.cnic,))
+        visits = cursor.fetchone()[0]
+        self.lbl_past.setText(f"<p><b>Past Visits</b></p><p style='font-size:24pt;'><b>{visits}</b></p>")
+
+        # nearest pending follow-up
+        today = QDate.currentDate().toPyDate()
+        cursor.execute("""SELECT TOP 1 f.tentative_date, f.remarks
+                          FROM FOLLOW_UP f
+                          JOIN CONSULTATION c ON c.consultation_id = f.consultation_id
+                          JOIN APPOINTMENT a ON a.appointment_id = c.appointment_id
+                          WHERE a.patient_id = ? AND f.status = 'pending'
+                            AND (f.tentative_date IS NULL OR f.tentative_date >= ?)
+                          ORDER BY CASE WHEN f.tentative_date IS NULL THEN 1 ELSE 0 END, f.tentative_date""",
+                       (self.cnic, today))
+        row = cursor.fetchone()
+        if row is None:
+            follow_text = "No upcoming follow-up"
+        else:
+            date_text = row[0].strftime("%d %b %Y") if row[0] else "Date to be confirmed"
+            remarks = escape(row[1]) if row[1] else ""
+            follow_text = f"{date_text}<br><span style='font-size:9pt;'>{remarks}</span>"
+        self.lbl_followup.setText(f"<b>Upcoming Follow-up</b><br><br>{follow_text}") 
+
+    def cancel_appointment(self):
+        # select a row first
+        row = self.tbl_appointments.currentRow()
+        if row < 0:
+            QMessageBox.information(self, "Cancel Appointment", "Please select an appointment first.")
+            return
+        ticket = self.tbl_appointments.item(row, 0).text()
+        status = self.tbl_appointments.item(row, 5).text()
+        if status != "scheduled":
+            QMessageBox.information(self, "Cancel Appointment", "Only scheduled appointments can be cancelled.")
+            return
+
+        # patient confirmation
+        answer = QMessageBox.question(self, "Cancel appointment", f"Cancel appointment {ticket}?")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        # transaction: appointment -> cancelled + slot -> cancelled
+        cursor = self.connection.cursor()
+        try:
+            cursor.execute("UPDATE APPOINTMENT SET status = 'cancelled' "
+                           "WHERE ticket_number = ? AND patient_id = ? AND status = 'scheduled'",
+                           (ticket, self.cnic))
+            if cursor.rowcount == 0:       # already cancelled or changed by someone else
+                self.connection.rollback()
+                QMessageBox.warning(self, "Cancel Appointment", "This appointment can no longer be cancelled.")
+                self.load_my_appointments()
+                return
+            cursor.execute("""UPDATE APPOINTMENT_SLOT SET status = 'available'
+                              WHERE slot_id = (SELECT slot_id FROM APPOINTMENT WHERE ticket_number = ?)""",
+                           (ticket,))
+            self.connection.commit()
+        except Exception as e:
+            self.connection.rollback()
+            QMessageBox.critical(self, "Database error", f"The appointment was not cancelled.\n\n{e}")
+            return
+
+        # inform patient + refresh to updated appointments
+        QMessageBox.information(self, "Cancelled", f"Appointment {ticket} has been cancelled.")
+        self.load_my_appointments()
+        self.load_next_appointment()
+        self.load_slots()
+
+    def load_billing(self):
+        # all invoices (newest visit first)
+        cursor = self.connection.cursor()
+        cursor.execute("""SELECT i.invoice_id, sl.slot_date, u.full_name, i.total_amount,
+                                 i.payment_status, i.paid_at
+                          FROM INVOICE i
+                          JOIN CONSULTATION c ON c.consultation_id = i.consultation_id
+                          JOIN APPOINTMENT a ON a.appointment_id = c.appointment_id
+                          JOIN APPOINTMENT_SLOT sl ON sl.slot_id = a.slot_id
+                          JOIN DOCTOR_SCHEDULE sc ON sc.schedule_id = sl.schedule_id
+                          JOIN USERS u ON u.cnic = sc.doctor_id
+                          WHERE a.patient_id = ?
+                          ORDER BY sl.slot_date DESC, i.invoice_id DESC""", (self.cnic,))
+        rows = cursor.fetchall()
+
+        self.tbl_invoices.setRowCount(len(rows))
+        for r, row in enumerate(rows):
+            self.tbl_invoices.setItem(r, 0, QtWidgets.QTableWidgetItem(f"INV-{row[0]:04d}"))
+            self.tbl_invoices.setItem(r, 1, QtWidgets.QTableWidgetItem(row[1].strftime("%d %b %Y")))
+            self.tbl_invoices.setItem(r, 2, QtWidgets.QTableWidgetItem(row[2]))
+            self.tbl_invoices.setItem(r, 3, QtWidgets.QTableWidgetItem(f"{row[3]:,.0f}"))
+            self.tbl_invoices.setItem(r, 4, QtWidgets.QTableWidgetItem(row[4].capitalize()))
+            self.tbl_invoices.setItem(r, 5, QtWidgets.QTableWidgetItem(row[5].strftime("%d %b %Y") if row[5] else "-"))
 
     def load_history(self):
         cursor = self.connection.cursor()
@@ -297,6 +410,8 @@ class PatientWindow(QtWidgets.QMainWindow):
         QMessageBox.information(self, "Medical History", "Your record has been added.")
 
     def show_dashboard(self):
+        self.load_next_appointment()
+        self.load_dashboard_cards()
         self.pages.setCurrentWidget(self.page_dashboard)
 
     def show_book(self):
@@ -311,6 +426,7 @@ class PatientWindow(QtWidgets.QMainWindow):
         self.pages.setCurrentWidget(self.page_records)
 
     def show_billing(self):
+        self.load_billing()
         self.pages.setCurrentWidget(self.page_billing)
 
     def show_profile(self):
