@@ -62,19 +62,18 @@ class Admin(QtWidgets.QMainWindow):
     def load_employees(self):
         only_active = "" if self.show_inactive.isChecked() else "AND u.status = 'active'"
         cursor.execute(f"""
-                        SELECT u.cnic, u.full_name, 'Doctor' AS role, sp.name AS specialization,u.phone,u.status
+            SELECT u.cnic, u.full_name, 'Doctor' AS role, sp.name AS specialization, u.phone, u.status
             FROM DOCTOR d
             JOIN USERS u ON u.cnic = d.doctor_id
             LEFT JOIN SPECIALIZATION sp
                 ON sp.specialization_id = d.specialization_id
-            WHERE u.status = 'active'
+            WHERE 1 = 1 {only_active}
 
             UNION ALL
 
-            SELECT u.cnic, u.full_name, 'Receptionist', '-',u.phone, u.status
+            SELECT u.cnic, u.full_name, 'Receptionist', '-', u.phone, u.status
             FROM USERS u
-            WHERE u.role = 'receptionist'
-            AND u.status = 'active'
+            WHERE u.role = 'receptionist' {only_active}
 
             ORDER BY role, full_name;
         """)
@@ -116,7 +115,7 @@ class Admin(QtWidgets.QMainWindow):
         cnic, name, role, status = chosen
         new_status = "inactive" if status == "active" else "active"
 
-        warning = ""
+        upcoming = 0
         if new_status == "inactive" and role == "Doctor":
             cursor.execute("""SELECT COUNT(*)
                               FROM APPOINTMENT a
@@ -125,17 +124,31 @@ class Admin(QtWidgets.QMainWindow):
                               WHERE sc.doctor_id = ? AND a.status = 'scheduled'
                                 AND s.slot_date >= CONVERT(DATE, GETDATE())""", (cnic,))
             upcoming = cursor.fetchone()[0]
-            if upcoming:
-                warning = (f"\n\n{name} still has {upcoming} upcoming appointment(s). "
-                           "They will NOT be cancelled automatically.")
 
         verb = "Deactivate" if new_status == "inactive" else "Activate"
-        answer = QMessageBox.question(self, f"{verb} employee",
-                                      f"{verb} {name} ({role})?{warning}")
+        question = f"{verb} {name} ({role})?"
+        if new_status == "inactive" and role == "Doctor":
+            question += (f"\n\nAll {upcoming} upcoming appointment(s) for this doctor will be "
+                         "cancelled and their current schedule closed. After reactivating, "
+                         "a new schedule has to be set.")
+        answer = QMessageBox.question(self, f"Confirm {verb.lower()}ion", question)
         if answer != QMessageBox.StandardButton.Yes:
             return
 
         try:
+            if role == "Doctor" and new_status == "inactive":
+                cursor.execute("""UPDATE a SET a.status = 'cancelled'
+                                  FROM APPOINTMENT a
+                                  JOIN APPOINTMENT_SLOT s ON s.slot_id = a.slot_id
+                                  JOIN DOCTOR_SCHEDULE sc ON sc.schedule_id = s.schedule_id
+                                  WHERE sc.doctor_id = ? AND a.status = 'scheduled'
+                                    AND s.slot_date >= CONVERT(DATE, GETDATE())""", (cnic,))
+                cursor.execute("""UPDATE s SET s.status = 'cancelled'
+                                  FROM APPOINTMENT_SLOT s
+                                  JOIN DOCTOR_SCHEDULE sc ON sc.schedule_id = s.schedule_id
+                                  WHERE sc.doctor_id = ? AND s.slot_date >= CONVERT(DATE, GETDATE())""",
+                               (cnic,))
+                cursor.execute("UPDATE DOCTOR_SCHEDULE SET is_active = 0 WHERE doctor_id = ?", (cnic,))
             cursor.execute("UPDATE USERS SET status = ? WHERE cnic = ?", (new_status, cnic))
             if role == "Doctor":  # booking screens look at DOCTOR.status
                 cursor.execute("UPDATE DOCTOR SET status = ? WHERE doctor_id = ?",
@@ -145,6 +158,9 @@ class Admin(QtWidgets.QMainWindow):
             connection.rollback()
             QMessageBox.warning(self, "Error", f"Could not update status:\n{error}")
             return
+
+        if upcoming:
+            QMessageBox.information(self, "Done", f"{name} deactivated. {upcoming} appointment(s) cancelled.")
 
         self.load_stats()
         self.load_employees()
@@ -316,7 +332,7 @@ class Schedule(QtWidgets.QMainWindow):
 
     def load_current_schedule(self):
         cursor.execute("""SELECT day_of_week, start_time, end_time
-                          FROM DOCTOR_SCHEDULE WHERE doctor_id = ?""", (self.doctor_cnic,))
+                          FROM DOCTOR_SCHEDULE WHERE doctor_id = ? AND is_active = 1""", (self.doctor_cnic,))
         rows = cursor.fetchall()
         for day, start, end in rows:
             if day in WEEKDAYS:
@@ -341,7 +357,7 @@ class Schedule(QtWidgets.QMainWindow):
         kept_days = []
         try:
             cursor.execute("""SELECT schedule_id, day_of_week FROM DOCTOR_SCHEDULE
-                              WHERE doctor_id = ?""", (self.doctor_cnic,))
+                              WHERE doctor_id = ? AND is_active = 1""", (self.doctor_cnic,))
             existing = {day: sid for sid, day in cursor.fetchall()}
 
             # 1) days that are no longer worked: drop free slots, drop the day if nothing references it
