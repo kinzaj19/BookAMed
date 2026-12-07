@@ -91,6 +91,7 @@ class PatientWindow(QtWidgets.QMainWindow):
         self.load_slots()
         self.load_next_appointment()
         self.load_dashboard_cards()
+        QTimer.singleShot(0, self.notify_deactivated_doctors)   
 
     def find_row(self, layout, widget):
         # lookup through layouts to find which holds the given widget
@@ -288,6 +289,27 @@ class PatientWindow(QtWidgets.QMainWindow):
             return
         self.open_receipt(self.tbl_appointments.item(row, 0).text())
 
+    def notify_deactivated_doctors(self):
+        # announce upcoming appointments that were cancelled because the doctor was deactivated
+        cursor = self.connection.cursor()
+        cursor.execute("""SELECT u.full_name, sl.slot_date, sl.start_time
+                          FROM APPOINTMENT a
+                          JOIN APPOINTMENT_SLOT sl ON sl.slot_id = a.slot_id
+                          JOIN DOCTOR_SCHEDULE sc ON sc.schedule_id = sl.schedule_id
+                          JOIN USERS u ON u.cnic = sc.doctor_id
+                          WHERE a.patient_id = ? AND a.status = 'cancelled'
+                            AND sl.slot_date >= CAST(GETDATE() AS DATE)
+                            AND u.status = 'inactive'
+                          ORDER BY sl.slot_date, sl.start_time""", (self.cnic,))
+        rows = cursor.fetchall()
+        if not rows:
+            return
+
+        lines = "\n".join(f"{row[0]} on {row[1].strftime('%d %b %Y')} at {row[2].strftime('%I:%M %p')}"
+                          for row in rows)
+        QMessageBox.warning(self, "Appointment cancelled",
+                            "The following appointment(s) were cancelled because the doctor is no longer available:\n\n"
+                            f"{lines}\n\nPlease book a new appointment with another doctor.")
 
     def load_next_appointment(self):
         # show earliest scheduled appointment from today onward
