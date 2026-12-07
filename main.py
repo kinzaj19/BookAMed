@@ -14,7 +14,7 @@ import admin
 from admin import Admin
 import app_theme
 
-server = 'localhost\SQLEXPRESS'
+server = 'DESKTOP-FOGDF63\SQLEXPRESS'
 database = 'ClinicDB'  # Name of your Northwind database
 use_windows_authentication = True  # Set to True to use Windows Authentication
 username = 'sa'  # Specify a username if not using Windows Authentication
@@ -126,7 +126,7 @@ class Login(QtWidgets.QMainWindow):
             sql_query = """
                     SELECT full_name, role
                     FROM Users
-                    WHERE cnic = ? AND password = ?
+                    WHERE cnic = ? AND password = ? and status = 'active'
                 """
             cursor.execute(sql_query, (CNIC, Password))
             user = cursor.fetchone()
