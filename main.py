@@ -15,7 +15,7 @@ from admin import Admin
 import app_theme
 
 server = 'DESKTOP-FOGDF63\SQLEXPRESS'
-database = 'ClinicDB'  # Name of your Northwind database
+database = 'Clinic_DB'  # Name of your Northwind database
 use_windows_authentication = True  # Set to True to use Windows Authentication
 username = 'sa'  # Specify a username if not using Windows Authentication
 password = 'Fall2022.dbms'  # Specify a password if not using Windows Authentication

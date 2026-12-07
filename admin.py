@@ -45,7 +45,9 @@ class Admin(QtWidgets.QMainWindow):
 
     def load_stats(self):
         self.stat_doctors.setText(str(self.scalar(
-            "SELECT COUNT(*) FROM DOCTOR WHERE status = 'active'")))
+            """SELECT COUNT(*) FROM DOCTOR d
+       JOIN USERS u ON u.cnic = d.doctor_id
+       WHERE u.status = 'active'""")))
         self.stat_patients.setText(str(self.scalar("SELECT COUNT(*) FROM PATIENT")))
         self.stat_today.setText(str(self.scalar(
             """SELECT COUNT(*)
@@ -149,10 +151,10 @@ class Admin(QtWidgets.QMainWindow):
                                   WHERE sc.doctor_id = ? AND s.slot_date >= CONVERT(DATE, GETDATE())""",
                                (cnic,))
                 cursor.execute("UPDATE DOCTOR_SCHEDULE SET is_active = 0 WHERE doctor_id = ?", (cnic,))
-            cursor.execute("UPDATE USERS SET status = ? WHERE cnic = ?", (new_status, cnic))
-            if role == "Doctor":  # booking screens look at DOCTOR.status
-                cursor.execute("UPDATE DOCTOR SET status = ? WHERE doctor_id = ?",
-                               (new_status, cnic))
+            cursor.execute("""UPDATE USERS
+                              SET status = ?,
+                                  deactivated_at = CASE WHEN ? = 'inactive' THEN GETDATE() ELSE NULL END
+                              WHERE cnic = ?""", (new_status, new_status, cnic))
             connection.commit()
         except pyodbc.Error as error:
             connection.rollback()
@@ -164,7 +166,6 @@ class Admin(QtWidgets.QMainWindow):
 
         self.load_stats()
         self.load_employees()
-
     
     def open_add_employee(self):
         self.next_window = AddEmployee(self.on_logout, self.admin_cnic)
@@ -279,8 +280,8 @@ class AddEmployee(QtWidgets.QMainWindow):
                            (cnic, full_name, dob, gender, email, phone, password,
                             role.lower(), datetime.now(), self.admin_cnic))
             if is_doctor:
-                cursor.execute("""INSERT INTO DOCTOR (doctor_id, specialization_id, consultation_fee, status)
-                                  VALUES (?, ?, ?, 'active')""", (cnic, specialization_id, fee))
+                cursor.execute("""INSERT INTO DOCTOR (doctor_id, specialization_id, consultation_fee)
+                  VALUES (?, ?, ?)""", (cnic, specialization_id, fee))
             connection.commit()
         except pyodbc.IntegrityError:
             connection.rollback()
