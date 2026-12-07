@@ -1,12 +1,7 @@
-# doctor.py - everything the doctor can do lives here.
-# main.py only imports Doctor from this file and opens it after a doctor logs in.
-from PyQt6 import QtWidgets, uic
 from PyQt6 import QtWidgets, QtCore, uic
 from PyQt6.QtWidgets import QTableWidgetItem, QMessageBox
 
-# main.py hands over its database connection right after connecting:
-#     doctor.connection = connection
-#     doctor.cursor = cursor
+
 connection = None
 cursor = None
 
@@ -300,7 +295,10 @@ class Prescription(QtWidgets.QMainWindow):
         self.tbl_items.setRowCount(len(self.items))
         for r, item in enumerate(self.items):
             for c, value in enumerate(item):
-                self.tbl_items.setItem(r, c, QTableWidgetItem(value))
+                text = "" if value is None else str(value)
+                cell = QTableWidgetItem(text)
+                cell.setToolTip(text)   # hover to read the full text
+                self.tbl_items.setItem(r, c, cell)
         n = len(self.items)
         self.lbl_count.setText(f"{n} medicine{'' if n == 1 else 's'} in the list")
         self.add_p.setEnabled(n > 0)
@@ -404,7 +402,10 @@ class PrescriptionList(QtWidgets.QDialog):
         table.verticalHeader().setDefaultSectionSize(38)
         for r, row in enumerate(rows):
             for c, value in enumerate(row):
-                table.setItem(r, c, QTableWidgetItem("" if value is None else str(value)))
+                text = "" if value is None else str(value)
+                cell = QTableWidgetItem(text)
+                cell.setToolTip(text)   # hover to read the full text
+                table.setItem(r, c, cell)
         header = table.horizontalHeader()
         header.setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         header.setStretchLastSection(True)
