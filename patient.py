@@ -235,6 +235,24 @@ class PatientWindow(QtWidgets.QMainWindow):
             QMessageBox.information(self, "Book Appointment", "Please pick a time slot.")
             return
 
+        #patient cannot hold two appointments at the same date and time with different doctors
+        cursor = self.connection.cursor()
+        cursor.execute("""SELECT u.full_name
+                          FROM APPOINTMENT a
+                          JOIN APPOINTMENT_SLOT s ON s.slot_id = a.slot_id
+                          JOIN APPOINTMENT_SLOT n ON n.slot_id = ?
+                          JOIN DOCTOR_SCHEDULE sc ON sc.schedule_id = s.schedule_id
+                          JOIN USERS u ON u.cnic = sc.doctor_id
+                          WHERE a.patient_id = ? AND a.status = 'scheduled'
+                            AND s.slot_date = n.slot_date AND s.start_time = n.start_time""",
+                       (slot_id, self.cnic))
+        clash = cursor.fetchone()
+        if clash is not None:
+            QMessageBox.warning(self, "Book Appointment",
+                                f"You already have an appointment with {clash[0]} at this date and time.\n"
+                                "Please choose a different time.")
+            return
+
         # ask patient's confirmation
         answer = QMessageBox.question(
             self, "Confirm appointment",
