@@ -4,6 +4,7 @@ from datetime import datetime
 import pyodbc
 from PyQt6 import QtWidgets, uic
 from PyQt6.QtCore import QDate
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import QHeaderView, QMessageBox, QTableWidgetItem
 
 import bill
@@ -89,6 +90,7 @@ class ReceptionistWindow(QtWidgets.QMainWindow):
         uic.loadUi('Receptionist.ui', self)
 
         self.welcome.setText("Good Morning " + self.name)
+        self.view_date.setDate(QDate.currentDate())
         self.populate_app()
 
         self.logout.clicked.connect(self.go_logout)
@@ -99,34 +101,106 @@ class ReceptionistWindow(QtWidgets.QMainWindow):
         self.detailsbtn.clicked.connect(self.open_details)
         self.cancelbtn.clicked.connect(self.open_cancel)
 
-    def populate_app(self):
-        """Fills the table with today's appointments and the three counters."""
-        rows = fetch_all("""SELECT a.appointment_id, a.patient_id, pu.full_name, du.full_name,
-                                   s.start_time, a.status
-                            FROM APPOINTMENT a
+        self.searchbtn.clicked.connect(self.search_patients)
+        self.search_box.returnPressed.connect(self.search_patients)
+        self.clearsearchbtn.clicked.connect(self.clear_search)
+        self.view_date.dateChanged.connect(self.change_date)
+
+    # Columns shared by the "today" view and the search view. The first six are the ones
+    # the receptionist actions read (appointment id, patient id, patient name, ..., status).
+    APPOINTMENT_COLUMNS = """a.appointment_id, a.patient_id, pu.full_name, du.full_name,
+                                   s.start_time, a.status, s.slot_date, i.payment_status"""
+    APPOINTMENT_JOINS = """FROM APPOINTMENT a
                             JOIN APPOINTMENT_SLOT s ON s.slot_id = a.slot_id
                             JOIN DOCTOR_SCHEDULE sc ON sc.schedule_id = s.schedule_id
                             JOIN USERS pu ON pu.cnic = a.patient_id
                             JOIN USERS du ON du.cnic = sc.doctor_id
-                            WHERE s.slot_date = CONVERT(DATE, GETDATE())
-                            ORDER BY s.start_time""")
+                            LEFT JOIN CONSULTATION c ON c.appointment_id = a.appointment_id
+                            LEFT JOIN INVOICE i ON i.consultation_id = c.consultation_id"""
+
+    def populate_app(self):
+        """Fills the table with the appointments of the date chosen in the calendar (today by default),
+        and the three counters (the counters always describe today)."""
+        chosen = self.view_date.date()
+        rows = fetch_all(f"""SELECT {self.APPOINTMENT_COLUMNS}
+                            {self.APPOINTMENT_JOINS}
+                            WHERE s.slot_date = ?
+                            ORDER BY s.start_time""", (chosen.toPyDate(),))
+        today = fetch_one("""SELECT COUNT(*), COALESCE(SUM(CASE WHEN a.status = 'completed' THEN 1 ELSE 0 END), 0)
+                             FROM APPOINTMENT a
+                             JOIN APPOINTMENT_SLOT s ON s.slot_id = a.slot_id
+                             WHERE s.slot_date = CONVERT(DATE, GETDATE())""")
         pending = fetch_one("SELECT COUNT(*) FROM INVOICE WHERE payment_status = 'pending'")[0]
 
+        if chosen == QDate.currentDate():
+            self.lbl_59.setText("Today's Appointments")
+        else:
+            self.lbl_59.setText(f"Appointments on {chosen.toString('dd MMM yyyy')}")
+        self.fill_table(rows)
+
+        self.lbl_today_count.setText(str(today[0]))
+        self.lbl_completed_count.setText(str(today[1]))
+        self.lbl_pending_count.setText(str(pending))
+
+    def change_date(self):
+        """The receptionist picked a date in the calendar: leave any patient search and show that day."""
+        self.search_box.clear()
+        self.populate_app()
+
+    def fill_table(self, rows):
+        """Shows appointment rows in the table (used by both the today view and the search view)."""
         self.app_table.setRowCount(0)
         for row_index, row in enumerate(rows):
             self.app_table.insertRow(row_index)
-            values = [row[0], row[1], row[2], row[3], row[4].strftime("%I:%M %p"), row[5]]
+            payment = "No invoice" if row[7] is None else str(row[7]).capitalize()
+            values = [row[0], row[1], row[2], row[3], row[4].strftime("%I:%M %p"), row[5],
+                      row[6].strftime("%d %b %Y"), payment]
             for col_index, value in enumerate(values):
-                self.app_table.setItem(row_index, col_index, QTableWidgetItem(str(value)))
+                item = QTableWidgetItem(str(value))
+                if col_index == 7 and row[7] == 'pending':
+                    item.setForeground(QColor("#B3261E"))
+                elif col_index == 7 and row[7] == 'paid':
+                    item.setForeground(QColor("#2E7D32"))
+                self.app_table.setItem(row_index, col_index, item)
 
         header = self.app_table.horizontalHeader()
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        for column in (1, 2, 3, 6, 7):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
 
-        self.lbl_today_count.setText(str(len(rows)))
-        self.lbl_completed_count.setText(str(sum(1 for row in rows if row[5] == 'completed')))
-        self.lbl_pending_count.setText(str(pending))
+    def search_patients(self):
+        """Looks up patients by name or CNIC and lists all their appointments with the payment status.
+        The normal actions (details, cancel, payment, bill, vitals) then work on the selected row."""
+        term = self.search_box.text().strip()
+        if term == "":
+            self.clear_search()
+            return
+
+        like = f"%{term}%"
+        patients = fetch_all("""SELECT u.cnic FROM USERS u
+                                JOIN PATIENT p ON p.patient_id = u.cnic
+                                WHERE u.full_name LIKE ? OR u.cnic LIKE ?""", (like, like))
+        if not patients:
+            QMessageBox.information(self, "Search Patient", "No registered patient matches this search.")
+            return
+
+        rows = fetch_all(f"""SELECT TOP 300 {self.APPOINTMENT_COLUMNS}
+                            {self.APPOINTMENT_JOINS}
+                            WHERE pu.full_name LIKE ? OR a.patient_id LIKE ?
+                            ORDER BY s.slot_date DESC, s.start_time DESC""", (like, like))
+
+        self.lbl_59.setText(f"Search results for \"{term}\"")
+        self.fill_table(rows)
+        if not rows:
+            QMessageBox.information(self, "Search Patient",
+                                    f"{len(patients)} patient(s) found, but none has any appointments yet.")
+
+    def clear_search(self):
+        """Back to today's appointments."""
+        self.search_box.clear()
+        self.view_date.blockSignals(True)
+        self.view_date.setDate(QDate.currentDate())
+        self.view_date.blockSignals(False)
+        self.populate_app()
 
     def selected_row(self, title):
         """Row number of the highlighted appointment, or None (with a message) if nothing is selected."""
