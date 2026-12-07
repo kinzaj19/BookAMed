@@ -5,7 +5,7 @@ from datetime import datetime, date, time, timedelta
 import pyodbc
 from PyQt6 import QtWidgets, uic
 from PyQt6.QtCore import QDate
-from PyQt6.QtWidgets import QMessageBox, QTableWidgetItem
+from PyQt6.QtWidgets import QHeaderView, QMessageBox, QTableWidgetItem
 
 # main.py hands over its database connection right after connecting:
 #     admin.connection = connection
@@ -17,6 +17,24 @@ SLOT_MINUTES = 30      # length of one bookable appointment slot
 DAYS_AHEAD = 28        # how many days of slots are created when a schedule is saved
 WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
+# Revenue report: for each "View by" choice -> (what to group by, how to sort).
+# In ORDER BY, 1 = the name column and 3 = the revenue column.
+REPORT_GROUPS = {
+    "Day":            ("CONVERT(VARCHAR(10), i.paid_at, 23)", "1 DESC"),   # newest day first
+    "Doctor":         ("du.full_name", "3 DESC"),                          # highest revenue first
+    "Specialization": ("sp.name", "3 DESC"),
+}
+
+
+def scalar(query, params=()):
+    """Runs a query that returns one number. Returns 0 when the result is empty (NULL)."""
+    cursor.execute(query, params)
+    value = cursor.fetchone()[0]
+    return value if value is not None else 0
+
+
+def money(amount):
+    return f"Rs {float(amount):,.0f}"
 
 
 class Admin(QtWidgets.QMainWindow):
@@ -30,37 +48,28 @@ class Admin(QtWidgets.QMainWindow):
         self.add.clicked.connect(self.open_add_employee)
         self.set.clicked.connect(self.open_schedule)
         self.deactive.clicked.connect(self.toggle_status)
-        self.pp.clicked.connect(self.open_pending)
+        self.revenue_btn.clicked.connect(self.open_revenue)
         self.show_inactive.stateChanged.connect(self.load_employees)
         self.tableWidget.itemSelectionChanged.connect(self.update_toggle_text)
 
         self.load_stats()
         self.load_employees()
 
-
-    def scalar(self, query):
-        cursor.execute(query)
-        value = cursor.fetchone()[0]
-        return value if value is not None else 0
-
     def load_stats(self):
-        self.stat_doctors.setText(str(self.scalar(
+        self.stat_doctors.setText(str(scalar(
             """SELECT COUNT(*) FROM DOCTOR d
-       JOIN USERS u ON u.cnic = d.doctor_id
-       WHERE u.status = 'active'""")))
-        self.stat_patients.setText(str(self.scalar("SELECT COUNT(*) FROM PATIENT")))
-        self.stat_today.setText(str(self.scalar(
+               JOIN USERS u ON u.cnic = d.doctor_id
+               WHERE u.status = 'active'""")))
+        self.stat_patients.setText(str(scalar("SELECT COUNT(*) FROM PATIENT")))
+        self.stat_today.setText(str(scalar(
             """SELECT COUNT(*)
                FROM APPOINTMENT a
                JOIN APPOINTMENT_SLOT s ON s.slot_id = a.slot_id
                WHERE s.slot_date = CONVERT(DATE, GETDATE()) AND a.status != 'cancelled'""")))
-        self.stat_pending.setText(str(self.scalar(
-            "SELECT COUNT(*) FROM INVOICE WHERE payment_status = 'pending'")))
-        revenue = self.scalar(
-            "SELECT SUM(total_amount) FROM INVOICE WHERE payment_status = 'paid'")
-        self.stat_revenue.setText(f"Rs {float(revenue):,.0f}")
+        # revenue = money from invoices that the receptionist has marked as paid
+        self.stat_revenue.setText(money(scalar(
+            "SELECT SUM(total_amount) FROM INVOICE WHERE payment_status = 'paid'")))
 
-    
     def load_employees(self):
         only_active = "" if self.show_inactive.isChecked() else "AND u.status = 'active'"
         cursor.execute(f"""
@@ -109,7 +118,6 @@ class Admin(QtWidgets.QMainWindow):
         else:
             self.deactive.setText("Deactivate / Activate (selected)")
 
-   
     def toggle_status(self):
         chosen = self.selected_employee()
         if chosen is None:
@@ -166,7 +174,7 @@ class Admin(QtWidgets.QMainWindow):
 
         self.load_stats()
         self.load_employees()
-    
+
     def open_add_employee(self):
         self.next_window = AddEmployee(self.on_logout, self.admin_cnic)
         self.next_window.show()
@@ -188,8 +196,8 @@ class Admin(QtWidgets.QMainWindow):
         self.next_window.show()
         self.close()
 
-    def open_pending(self):
-        self.next_window = Pending(self.on_logout, self.admin_cnic)
+    def open_revenue(self):
+        self.next_window = Revenue(self.on_logout, self.admin_cnic)
         self.next_window.show()
         self.close()
 
@@ -197,7 +205,6 @@ class Admin(QtWidgets.QMainWindow):
         # Logout button: back to the start screen
         self.on_logout()
         self.close()
-
 
 
 class AddEmployee(QtWidgets.QMainWindow):
@@ -281,7 +288,7 @@ class AddEmployee(QtWidgets.QMainWindow):
                             role.lower(), datetime.now(), self.admin_cnic))
             if is_doctor:
                 cursor.execute("""INSERT INTO DOCTOR (doctor_id, specialization_id, consultation_fee)
-                  VALUES (?, ?, ?)""", (cnic, specialization_id, fee))
+                                  VALUES (?, ?, ?)""", (cnic, specialization_id, fee))
             connection.commit()
         except pyodbc.IntegrityError:
             connection.rollback()
@@ -299,7 +306,6 @@ class AddEmployee(QtWidgets.QMainWindow):
         self.admin_window = Admin(self.on_logout, self.admin_cnic)
         self.admin_window.show()
         self.close()
-
 
 
 class Schedule(QtWidgets.QMainWindow):
@@ -430,15 +436,82 @@ class Schedule(QtWidgets.QMainWindow):
         self.close()
 
 
+class Revenue(QtWidgets.QMainWindow):
+    """Revenue = money from PAID invoices. The date of a payment is INVOICE.paid_at."""
 
-class Pending(QtWidgets.QMainWindow):
     def __init__(self, on_logout, admin_cnic):
-        super(Pending, self).__init__()
+        super(Revenue, self).__init__()
         self.on_logout = on_logout
         self.admin_cnic = admin_cnic
 
-        uic.loadUi('pending.ui', self)
+        uic.loadUi('revenue.ui', self)
+
+        # the report starts with the current month
+        today = QDate.currentDate()
+        self.from_date.setDate(QDate(today.year(), today.month(), 1))
+        self.to_date.setDate(today)
+        self.view_by.addItems(list(REPORT_GROUPS))
+        self.report_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)  # equal columns
+
+        self.show_btn.clicked.connect(self.load_report)
+        self.view_by.currentIndexChanged.connect(self.load_report)
         self.back.clicked.connect(self.go_back)
+
+        self.load_totals()
+        self.load_report()
+
+    def load_totals(self):
+        """The four cards at the top. They do not depend on the dates chosen below."""
+        month_start = date.today().replace(day=1)
+
+        self.rev_total.setText(money(scalar(
+            "SELECT SUM(total_amount) FROM INVOICE WHERE payment_status = 'paid'")))
+        self.rev_today.setText(money(scalar(
+            """SELECT SUM(total_amount) FROM INVOICE
+               WHERE payment_status = 'paid' AND CONVERT(DATE, paid_at) = CONVERT(DATE, GETDATE())""")))
+        self.rev_month.setText(money(scalar(
+            """SELECT SUM(total_amount) FROM INVOICE
+               WHERE payment_status = 'paid' AND CONVERT(DATE, paid_at) >= ?""", (month_start,))))
+        self.rev_count.setText(str(scalar(
+            "SELECT COUNT(*) FROM INVOICE WHERE payment_status = 'paid'")))
+
+    def load_report(self):
+        """The table: paid invoices between the two dates, grouped by day, doctor or specialization."""
+        start = self.from_date.date().toPyDate()
+        end = self.to_date.date().toPyDate()
+        if start > end:
+            QMessageBox.information(self, "Revenue", "The 'From' date cannot be after the 'To' date.")
+            return
+
+        view = self.view_by.currentText()
+        group_by, order_by = REPORT_GROUPS[view]
+        cursor.execute(f"""
+            SELECT {group_by}, COUNT(*), SUM(i.total_amount)
+            FROM INVOICE i
+            JOIN CONSULTATION c ON c.consultation_id = i.consultation_id
+            JOIN APPOINTMENT a ON a.appointment_id = c.appointment_id
+            JOIN APPOINTMENT_SLOT s ON s.slot_id = a.slot_id
+            JOIN DOCTOR_SCHEDULE sc ON sc.schedule_id = s.schedule_id
+            JOIN USERS du ON du.cnic = sc.doctor_id
+            JOIN DOCTOR d ON d.doctor_id = sc.doctor_id
+            JOIN SPECIALIZATION sp ON sp.specialization_id = d.specialization_id
+            WHERE i.payment_status = 'paid'
+              AND CONVERT(DATE, i.paid_at) BETWEEN ? AND ?
+            GROUP BY {group_by}
+            ORDER BY {order_by}""", (start, end))
+        rows = cursor.fetchall()
+
+        self.report_table.setHorizontalHeaderLabels([view, "Paid invoices", "Revenue (Rs)"])
+        self.report_table.setRowCount(0)
+        for row_index, (name, count, amount) in enumerate(rows):
+            self.report_table.insertRow(row_index)
+            for col_index, text in enumerate([name, str(count), f"{float(amount):,.0f}"]):
+                self.report_table.setItem(row_index, col_index, QTableWidgetItem(text))
+
+        total = sum(float(row[2]) for row in rows)
+        invoices = sum(row[1] for row in rows)
+        self.range_summary.setText(
+            f"{start:%d %b %Y} to {end:%d %b %Y}:  {money(total)} from {invoices} paid invoice(s)")
 
     def go_back(self):
         self.admin_window = Admin(self.on_logout, self.admin_cnic)
