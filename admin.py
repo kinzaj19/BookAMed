@@ -1,5 +1,3 @@
-# admin.py - everything the admin can do lives here.
-# main.py only imports Admin from this file and opens it after an admin logs in.
 from datetime import datetime, date, time, timedelta
 
 import pyodbc
@@ -7,9 +5,7 @@ from PyQt6 import QtWidgets, uic
 from PyQt6.QtCore import QDate
 from PyQt6.QtWidgets import QHeaderView, QMessageBox, QTableWidgetItem
 
-# main.py hands over its database connection right after connecting:
-#     admin.connection = connection
-#     admin.cursor = cursor
+
 connection = None
 cursor = None
 
