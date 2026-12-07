@@ -467,8 +467,7 @@ class Past_Con(QtWidgets.QMainWindow):
         rows = cursor.fetchall()
 
         if not rows:
-            QMessageBox.information(self, "No Prescriptions",
-                                    "No prescription has been added for this consultation yet.")
+            QMessageBox.information(self, "No Prescriptions","No prescription has been added for this consultation yet.")
             return
 
         dialog = PrescriptionList(consultation_id, patient_name, rows, self)

@@ -68,22 +68,24 @@ class Admin(QtWidgets.QMainWindow):
 
     def load_employees(self):
         only_active = "" if self.show_inactive.isChecked() else "AND u.status = 'active'"
-        cursor.execute(f"""
-            SELECT u.cnic, u.full_name, 'Doctor' AS role, sp.name AS specialization, u.phone, u.status
-            FROM DOCTOR d
-            JOIN USERS u ON u.cnic = d.doctor_id
-            LEFT JOIN SPECIALIZATION sp
-                ON sp.specialization_id = d.specialization_id
-            WHERE 1 = 1 {only_active}
+        cursor.execute("""
+                    SELECT u.cnic, u.full_name, 'Doctor' AS role,
+                        sp.name AS specialization, u.phone, u.status
+                    FROM USERS u
+                    JOIN DOCTOR d ON u.cnic = d.doctor_id
+                    LEFT JOIN SPECIALIZATION sp
+                        ON d.specialization_id = sp.specialization_id
+                    WHERE u.role = 'doctor'
 
-            UNION ALL
+                    UNION ALL
 
-            SELECT u.cnic, u.full_name, 'Receptionist', '-', u.phone, u.status
-            FROM USERS u
-            WHERE u.role = 'receptionist' {only_active}
+                    SELECT cnic, full_name, 'Receptionist',
+                        '-', phone, status
+                    FROM USERS
+                    WHERE role = 'receptionist'
 
-            ORDER BY role, full_name;
-        """)
+                    ORDER BY role, full_name
+                """)
         rows = cursor.fetchall()
 
         self.tableWidget.setRowCount(0)
