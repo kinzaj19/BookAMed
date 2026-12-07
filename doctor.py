@@ -142,13 +142,6 @@ class Doctor(QtWidgets.QMainWindow):
 
         appointment_id, patient_id, status = selected
 
-        if status == "cancelled":
-            QMessageBox.warning(
-                self, "Warning",
-                "Cannot schedule a follow-up for a cancelled appointment."
-            )
-            return
-
         if status != "completed":
             QMessageBox.warning(
                 self, "Warning",
