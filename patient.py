@@ -18,8 +18,8 @@ class PatientWindow(QtWidgets.QMainWindow):
         self.welcome.setText("Good Morning " + self.name)
 
         today = QDate.currentDate()
-        self.date_edit.setMinimumDate(today) #earlier dates cannot chosen
-        self.date_edit.setMaximumDate(today.addDays(30)) #slots only exist for the next 30 days
+        self.date_edit.setMinimumDate(today) 
+        self.date_edit.setMaximumDate(today.addDays(30))
         self.date_h.setDisplayFormat("dd MMM yyyy")
         self.date_edit.setDisplayFormat("dd MMM yyyy")
         self.date_edit.setDate(today)
@@ -55,14 +55,32 @@ class PatientWindow(QtWidgets.QMainWindow):
 
         self.btn_cancel_appt.clicked.connect(self.cancel_appointment)
 
-        # "View Receipt" button 
+        # View Receipt button 
         self.btn_receipt = QtWidgets.QPushButton("View Receipt")
         self.btn_receipt.setMinimumSize(200, 40)
         button_row = self.find_row(self.page_appointments.layout(), self.btn_cancel_appt)
         button_row.insertWidget(button_row.indexOf(self.btn_cancel_appt), self.btn_receipt)
         self.btn_receipt.clicked.connect(self.view_receipt)
 
-        self.tbl_visits.itemSelectionChanged.connect(self.show_visit_detail)
+        self.tbl_visits.cellClicked.connect(self.show_visit_detail)   
+
+        # Follow-ups in Medical Records Tab
+        self.tab_followups = QtWidgets.QWidget()
+        followup_layout = QtWidgets.QVBoxLayout(self.tab_followups)
+        self.lbl_followup_count = QtWidgets.QLabel()
+        self.lbl_followup_count.setWordWrap(True)
+        self.tbl_followups = QtWidgets.QTableWidget(0, 4)
+        self.tbl_followups.setHorizontalHeaderLabels(["Follow-up Date", "Doctor", "Status", "Reason"])
+        self.tbl_followups.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tbl_followups.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tbl_followups.setAlternatingRowColors(True)
+        self.tbl_followups.setShowGrid(False)
+        self.tbl_followups.verticalHeader().setVisible(False)
+        self.tbl_followups.verticalHeader().setDefaultSectionSize(38)
+        followup_layout.addWidget(self.lbl_followup_count)
+        followup_layout.addWidget(self.tbl_followups)
+        self.tabs_records.insertTab(0, self.tab_followups, "Follow-ups")
+
         self.btn_save_profile.clicked.connect(self.save_profile)
 
         # column fitting
@@ -92,7 +110,8 @@ class PatientWindow(QtWidgets.QMainWindow):
     def fit_columns(self):
         # every column fits text
         tables = [(self.tbl_appointments, 3), (self.tbl_history, 2),
-                  (self.tbl_visits, 2), (self.tbl_invoices, 2)]
+                  (self.tbl_visits, 2), (self.tbl_invoices, 2),
+                  (self.tbl_followups, 3)]
         for table, wide_column in tables:
             header = table.horizontalHeader()
             for col in range(table.columnCount()):
@@ -114,12 +133,13 @@ class PatientWindow(QtWidgets.QMainWindow):
         self.edt_name.setText(row[0])
         self.edt_cnic.setText(row[1])
         self.edt_dob.setText(row[2].strftime("%d %b %Y") if row[2] else "")
-        self.edt_gender.setText(row[3] or "")  # or: shows blank when the value is empty
+        self.edt_gender.setText(row[3] or "")  
         self.edt_email.setText(row[4] or "")
         self.edt_phone.setText(row[5] or "")
 
         index = self.cmb_blood_group.findText(row[6] or "Not set")
         self.cmb_blood_group.setCurrentIndex(max(index, 0))
+        self.cmb_blood_group.setEnabled(row[6] is None)
         self.edt_ec_name.setText(row[7] or "")
         self.edt_ec_phone.setText(row[8] or "")
 
@@ -145,13 +165,12 @@ class PatientWindow(QtWidgets.QMainWindow):
             cursor.execute("""SELECT d1.doctor_id, u1.full_name
                               FROM DOCTOR d1
                               JOIN USERS u1 ON u1.cnic = d1.doctor_id
-                              WHERE d1.specialization_id = ? AND d1.status = 'active'
+                              WHERE d1.specialization_id = ? AND u1.status = 'active'
                               ORDER BY u1.full_name""", (spec_id,))
             for row in cursor.fetchall():
                 self.cmb_doctor.addItem(row[1], row[0]) # name, doctor_id
         self.cmb_doctor.blockSignals(False)
         self.load_slots() #doctor list changed, update slots shown
-
 
     def load_slots(self):
         if self.frame_slots.layout() is None:
@@ -176,7 +195,9 @@ class PatientWindow(QtWidgets.QMainWindow):
         cursor.execute("""SELECT s.slot_id, s.start_time, s.status
                           FROM APPOINTMENT_SLOT s
                           JOIN DOCTOR_SCHEDULE sc ON sc.schedule_id = s.schedule_id
+                          JOIN USERS ud ON ud.cnic = sc.doctor_id
                           WHERE sc.doctor_id = ? AND s.slot_date = ?
+                            AND ud.status = 'active' AND sc.is_active = 1
                             AND s.status IN ('available', 'booked')
                           ORDER BY s.start_time""", (doctor_id, slot_date))
         rows = cursor.fetchall()
@@ -225,12 +246,16 @@ class PatientWindow(QtWidgets.QMainWindow):
         ticket = f"T-{slot_date:%Y%m%d}-{slot_id:05d}-{datetime.now():%H%M%S}"
         cursor = self.connection.cursor()
         try:
-            cursor.execute("UPDATE APPOINTMENT_SLOT SET status = 'booked' "
-                           "WHERE slot_id = ? AND status = 'available'", (slot_id,))
+            cursor.execute("""UPDATE APPOINTMENT_SLOT SET status = 'booked'
+                              WHERE slot_id = ? AND status = 'available'
+                                AND schedule_id IN (SELECT sc.schedule_id
+                                                    FROM DOCTOR_SCHEDULE sc
+                                                    JOIN USERS ud ON ud.cnic = sc.doctor_id
+                                                    WHERE ud.status = 'active' AND sc.is_active = 1)""", (slot_id,))
             if cursor.rowcount == 0:
                 self.connection.rollback()
                 QMessageBox.warning(self, "Book Appointment",
-                                    "Sorry, this slot was just taken. Please choose another one.")
+                                    "Sorry, this slot is no longer available. Please choose another one.")
                 self.load_slots()
                 return
             cursor.execute("""INSERT INTO APPOINTMENT (ticket_number, slot_id, patient_id, status, created_at)
@@ -240,11 +265,6 @@ class PatientWindow(QtWidgets.QMainWindow):
             self.connection.rollback()
             QMessageBox.critical(self, "Database error", f"The appointment was not saved.\n\n{e}")
             return
-
-        # inform patient + refresh the slots
-        QMessageBox.information(self, "Booked", f"Your appointment is confirmed.\nTicket number: {ticket}")
-        self.load_slots()
-        self.load_next_appointment()
 
         # refresh the slots + inform patient + offer the receipt
         self.load_slots()
@@ -361,7 +381,7 @@ class PatientWindow(QtWidgets.QMainWindow):
         self.lbl_followup.setText(f"<b>Upcoming Follow-up</b><br><br>{follow_text}") 
 
     def save_profile(self):
-        # blood group set only once, emergency contact can be updated
+        # only emergency contact can be updated
         new_blood = self.cmb_blood_group.currentText()
         if new_blood == "Not set":
             new_blood = None
@@ -375,23 +395,8 @@ class PatientWindow(QtWidgets.QMainWindow):
                 QMessageBox.warning(self, "Profile", "Please enter a valid emergency phone number.")
                 return
 
-        cursor = self.connection.cursor()
-        cursor.execute("SELECT blood_group FROM PATIENT WHERE patient_id = ?", (self.cnic,))
-        row = cursor.fetchone()
-        if row is None:
-            QMessageBox.warning(self, "Profile", "Your profile could not be found.")
-            return
-
-        # blood group saved, cannot be changed 
-        if row[0] is not None and new_blood != row[0]:
-            QMessageBox.warning(self, "Profile",
-                                "Your blood group is already recorded and cannot be changed here.\n"
-                                "If it is incorrect, please contact the clinic to have it verified and corrected.")
-            self.load_profile()     
-            return
-
-        # ask for confirmation when first time setting blood group because it is permanent
-        if row[0] is None and new_blood is not None:
+        # confirmation only when the blood group box is enabled, meaning it is being set for the first time
+        if self.cmb_blood_group.isEnabled() and new_blood is not None:
             answer = QMessageBox.question(
                 self, "Confirm blood group",
                 f"Are you sure your blood group is {new_blood}?\n"
@@ -399,6 +404,7 @@ class PatientWindow(QtWidgets.QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 return
 
+        cursor = self.connection.cursor()
         try:
             cursor.execute("""UPDATE PATIENT
                               SET blood_group = ISNULL(blood_group, ?),
@@ -457,7 +463,7 @@ class PatientWindow(QtWidgets.QMainWindow):
         self.load_slots()
 
     def load_billing(self):
-        # all invoices (newest visit first)
+        # all invoices 
         cursor = self.connection.cursor()
         cursor.execute("""SELECT i.invoice_id, sl.slot_date, u.full_name, i.total_amount,
                                  i.payment_status, i.paid_at
@@ -494,6 +500,7 @@ class PatientWindow(QtWidgets.QMainWindow):
         rows = cursor.fetchall()
 
         self.txt_visit_detail.clear()
+        self.tbl_visits.clearSelection()
         self.tbl_visits.setRowCount(len(rows))
         for r, row in enumerate(rows):
             date_item = QtWidgets.QTableWidgetItem(row[1].strftime("%d %b %Y"))
@@ -569,6 +576,61 @@ class PatientWindow(QtWidgets.QMainWindow):
             text += f"<p>{fu_date} ({escape(fup[1])})<br>{escape(fup[2] or '')}</p>"
         self.txt_visit_detail.setHtml(text)
 
+    def load_followups(self):
+        # completed (doctor closed it), booked (upcoming appointment with the same doctor),
+        # overdue (date passed) or pending
+        cursor = self.connection.cursor()
+        cursor.execute("""SELECT f.tentative_date, u.full_name,
+                                 CASE WHEN f.status <> 'pending' THEN f.status
+                                      WHEN EXISTS (SELECT 1
+                                                   FROM APPOINTMENT a2
+                                                   JOIN APPOINTMENT_SLOT s2 ON s2.slot_id = a2.slot_id
+                                                   JOIN DOCTOR_SCHEDULE d2 ON d2.schedule_id = s2.schedule_id
+                                                   WHERE a2.patient_id = a.patient_id
+                                                     AND d2.doctor_id = sc.doctor_id
+                                                     AND a2.status = 'scheduled'
+                                                     AND s2.slot_date >= CAST(GETDATE() AS DATE)) THEN 'booked'
+                                      WHEN f.tentative_date < CAST(GETDATE() AS DATE) THEN 'overdue'
+                                      ELSE 'pending' END,
+                                 (SELECT MIN(s3.slot_date)
+                                  FROM APPOINTMENT a3
+                                  JOIN APPOINTMENT_SLOT s3 ON s3.slot_id = a3.slot_id
+                                  JOIN DOCTOR_SCHEDULE d3 ON d3.schedule_id = s3.schedule_id
+                                  WHERE a3.patient_id = a.patient_id
+                                    AND d3.doctor_id = sc.doctor_id
+                                    AND a3.status = 'scheduled'
+                                    AND s3.slot_date >= CAST(GETDATE() AS DATE)),
+                                 c.diagnosis
+                          FROM FOLLOW_UP f
+                          JOIN CONSULTATION c ON c.consultation_id = f.consultation_id
+                          JOIN APPOINTMENT a ON a.appointment_id = c.appointment_id
+                          JOIN APPOINTMENT_SLOT sl ON sl.slot_id = a.slot_id
+                          JOIN DOCTOR_SCHEDULE sc ON sc.schedule_id = sl.schedule_id
+                          JOIN USERS u ON u.cnic = sc.doctor_id
+                          WHERE a.patient_id = ?
+                          ORDER BY f.tentative_date DESC""", (self.cnic,))
+        rows = cursor.fetchall()
+
+        # overdue first, then pending, then booked, then the finished ones
+        order = {'overdue': 0, 'pending': 1, 'booked': 2}
+        rows.sort(key=lambda row: order.get(row[2], 3))
+
+        open_count = sum(1 for row in rows if row[2] in ('overdue', 'pending', 'booked'))
+        overdue_count = sum(1 for row in rows if row[2] == 'overdue')
+        self.lbl_followup_count.setText(
+            f"You have {open_count} open follow-up(s), {overdue_count} overdue. "
+            "A follow-up is a suggestion from your doctor, so please book a normal appointment to go back.")
+        self.tbl_followups.setRowCount(len(rows))
+        for r, row in enumerate(rows):
+            date_text = row[0].strftime("%d %b %Y") if row[0] else "To be confirmed"
+            status_text = row[2].capitalize()
+            if row[2] == 'booked' and row[3]:
+                status_text += " (" + row[3].strftime("%d %b") + ")"    
+            self.tbl_followups.setItem(r, 0, QtWidgets.QTableWidgetItem(date_text))
+            self.tbl_followups.setItem(r, 1, QtWidgets.QTableWidgetItem(row[1]))
+            self.tbl_followups.setItem(r, 2, QtWidgets.QTableWidgetItem(status_text))
+            self.tbl_followups.setItem(r, 3, QtWidgets.QTableWidgetItem(row[4] or ""))
+
     def load_history(self):
         cursor = self.connection.cursor()
         cursor.execute("""SELECT record_type, title, diagnosed_date, created_at, description
@@ -631,6 +693,8 @@ class PatientWindow(QtWidgets.QMainWindow):
     def show_records(self):
         self.load_history()
         self.load_visits()
+        self.load_followups()
+        self.tabs_records.setCurrentIndex(0)   
         self.pages.setCurrentWidget(self.page_records)
 
     def show_billing(self):
