@@ -46,6 +46,7 @@ class Admin(QtWidgets.QMainWindow):
         self.deactive.clicked.connect(self.toggle_status)
         self.revenue_btn.clicked.connect(self.open_revenue)
         self.show_inactive.stateChanged.connect(self.load_employees)
+        self.search_box.textChanged.connect(self.load_employees)
         self.tableWidget.itemSelectionChanged.connect(self.update_toggle_text)
 
         self.load_stats()
@@ -66,26 +67,30 @@ class Admin(QtWidgets.QMainWindow):
         self.stat_revenue.setText(money(scalar(
             "SELECT SUM(total_amount) FROM INVOICE WHERE payment_status = 'paid'")))
 
-    def load_employees(self):
-        only_active = "" if self.show_inactive.isChecked() else "AND u.status = 'active'"
-        cursor.execute("""
-                    SELECT u.cnic, u.full_name, 'Doctor' AS role,
-                        sp.name AS specialization, u.phone, u.status
-                    FROM USERS u
-                    JOIN DOCTOR d ON u.cnic = d.doctor_id
-                    LEFT JOIN SPECIALIZATION sp
-                        ON d.specialization_id = sp.specialization_id
-                    WHERE u.role = 'doctor'
+    def load_employees(self, *args):
+        only_active = "" if self.show_inactive.isChecked() else "AND status = 'active'"
+        search = self.search_box.text().strip()
+        cursor.execute(f"""
+                    SELECT cnic, full_name, role, specialization, phone, status
+                    FROM (
+                        SELECT u.cnic, u.full_name, 'Doctor' AS role,
+                            sp.name AS specialization, u.phone, u.status
+                        FROM USERS u
+                        JOIN DOCTOR d ON u.cnic = d.doctor_id
+                        LEFT JOIN SPECIALIZATION sp
+                            ON d.specialization_id = sp.specialization_id
+                        WHERE u.role = 'doctor'
 
-                    UNION ALL
+                        UNION ALL
 
-                    SELECT cnic, full_name, 'Receptionist',
-                        '-', phone, status
-                    FROM USERS
-                    WHERE role = 'receptionist'
-
+                        SELECT cnic, full_name, 'Receptionist',
+                            '-', phone, status
+                        FROM USERS
+                        WHERE role = 'receptionist'
+                    ) AS employees
+                    WHERE full_name LIKE ? {only_active}
                     ORDER BY role, full_name
-                """)
+                """, (f"%{search}%",))
         rows = cursor.fetchall()
 
         self.tableWidget.setRowCount(0)
