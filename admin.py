@@ -88,7 +88,7 @@ class Admin(QtWidgets.QMainWindow):
 
     def load_employees(self, *args):
 
-        search = self.search_box.text().strip() + "%"
+        search = "%"+self.search_box.text().strip() + "%"
 
         if self.show_inactive.isChecked():
 
