@@ -1,195 +1,332 @@
 # Importing essential modules
-from PyQt6 import QtWidgets, uic
-from PyQt6.QtCore import QDate
-from PyQt6.QtWidgets import QApplication, QMainWindow, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QHeaderView,QMessageBox
 import sys
-import pyodbc
 from datetime import datetime
-from patient import PatientWindow
-import receptionist
-from receptionist import ReceptionistWindow
-import doctor
-from doctor import Doctor
-import admin
-from admin import Admin
-import app_theme
 
-server = 'DESKTOP-FOGDF63\SQLEXPRESS'
-database = 'Clinic_DB'  # Name of your Northwind database
-use_windows_authentication = True  # Set to True to use Windows Authentication
-username = 'sa'  # Specify a username if not using Windows Authentication
-password = 'Fall2022.dbms'  # Specify a password if not using Windows Authentication
+import pyodbc
+from PyQt6 import QtWidgets, uic
+from PyQt6.QtWidgets import QApplication, QMessageBox
+
+import admin
+import app_theme
+import doctor
+import receptionist
+from admin import Admin
+from doctor import Doctor
+from patient import PatientWindow
+from receptionist import ReceptionistWindow
+
+server = r'DESKTOP-FOGDF63\SQLEXPRESS'
+database = 'Clinic_DB'
+use_windows_authentication = True  # Set to False to use username/password below
+username = 'sa'
+password = 'Fall2022.dbms'
+
 if use_windows_authentication:
-    connection_string = f'DRIVER={{ODBC Driver 17 for SQL Server}};SERVER={server};DATABASE={database};Trusted_Connection=yes;'
+    connection_string = (
+        f'DRIVER={{ODBC Driver 17 for SQL Server}};'
+        f'SERVER={server};DATABASE={database};Trusted_Connection=yes;'
+    )
 else:
-    connection_string = f'DRIVER={{ODBC Driver 17 for SQL Server}};SERVER={server};DATABASE={database};UID={username};PWD={password}'
+    connection_string = (
+        f'DRIVER={{ODBC Driver 17 for SQL Server}};'
+        f'SERVER={server};DATABASE={database};UID={username};PWD={password}'
+    )
+
 connection = pyodbc.connect(connection_string)
 cursor = connection.cursor()
-# receptionist.py opens its own connections; make it use the same server settings as above
+
+# receptionist.py opens its own connections; make it use the same server settings
 receptionist.connection_string = connection_string
-# doctor.py uses the same connection and cursor as this file
+
+# doctor.py and admin.py use the same connection and cursor as this file
 doctor.connection = connection
 doctor.cursor = cursor
-# admin.py uses the same connection and cursor as this file
 admin.connection = connection
 admin.cursor = cursor
 
+
 # Main Window Class
 class UI(QtWidgets.QMainWindow):
+
     def __init__(self):
         super(UI, self).__init__()
+
         uic.loadUi('main.ui', self)
+
         self.signButton.clicked.connect(self.open_sign_up)
         self.logButton.clicked.connect(self.open_login)
 
-    
     def open_sign_up(self):
+
         self.sign_form = SignUp()
         self.sign_form.show()
         self.close()
+
     def open_login(self):
+
         self.log_form = Login()
         self.log_form.show()
         self.close()
 
 
 class SignUp(QtWidgets.QMainWindow):
+
     def __init__(self):
-        
         super(SignUp, self).__init__()
+
         uic.loadUi('general_signup.ui', self)
 
         self.gender.addItems(["Male", "Female"])
+
         self.sign.clicked.connect(self.add_patient)
         self.back.clicked.connect(self.go_back)
 
     def add_patient(self):
-        Full_Name = self.Name.text()
-        CNIC = self.cnic.text()
-        Email = self.email.text()
-        Phone = self.phone.text()
-        DOB = self.dob.date().toString("yyyy-MM-dd")
-        Password = self.fpass.text()
-        CPassword = self.cpass.text()
-        Gender = self.gender.currentText()
-        Role="patient"
 
-        if Password!=CPassword or len(Password)<8:
-            QMessageBox.information(self,"Warning","Both Passwords must be same and Password must be atleast 8 characters")
-        elif Full_Name=="" or CNIC =="" or Email=="" or Phone=="" or Gender=="":
-            QMessageBox.information(self,"Warning","Enter all fields")
-        else:
-            sql_query = """
-                    INSERT INTO Users
-                            ([cnic], [full_name], [date_of_birth], [gender], [email], [phone],
-                            [password], [role], [created_at])
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                   
-                    """
-            try:
-                cursor.execute(sql_query, (CNIC, Full_Name,DOB, Gender, Email, Phone, Password, Role, datetime.now() ))
-                cursor.execute("INSERT INTO PATIENT (patient_id) VALUES (?)", (CNIC,))
-                connection.commit()
-            except pyodbc.IntegrityError:
-                connection.rollback()
-                QMessageBox.warning(self,"Warning","This CNIC or email is already registered")
-                return
-            QMessageBox.information(self,"Success","Sign Up is successful! Please log in")
-            self.open_login()
+        full_name = self.Name.text().strip()
+        cnic = self.cnic.text().strip()
+        email = self.email.text().strip()
+        phone = self.phone.text().strip()
+
+        gender = self.gender.currentText()
+        dob = self.dob.date().toString("yyyy-MM-dd")
+
+        password = self.fpass.text()
+        confirm_password = self.cpass.text()
+
+        if not full_name or not cnic or not email or not phone:
+
+            QMessageBox.information(
+                self,
+                "Warning",
+                "Enter all fields"
+            )
+            return
+
+        if not cnic.isdigit() or len(cnic) != 13:
+
+            QMessageBox.information(
+                self,
+                "Warning",
+                "CNIC must be exactly 13 digits"
+            )
+            return
+
+        if "@" not in email or "." not in email:
+
+            QMessageBox.information(
+                self,
+                "Warning",
+                "Enter a valid email address"
+            )
+            return
+
+        if not phone.isdigit() or len(phone) != 11:
+
+            QMessageBox.information(
+                self,
+                "Warning",
+                "Phone must be 11 digits, e.g. 03XXXXXXXXX"
+            )
+            return
+
+        if password != confirm_password or len(password) < 8:
+
+            QMessageBox.information(
+                self,
+                "Warning",
+                "Both passwords must match and be at least 8 characters"
+            )
+            return
+
+        try:
+
+            cursor.execute("""
+                INSERT INTO USERS
+                ([cnic], [full_name], [date_of_birth], [gender],
+                 [email], [phone], [password], [role],
+                 [created_at])
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                cnic,
+                full_name,
+                dob,
+                gender,
+                email,
+                phone,
+                password,
+                "patient",
+                datetime.now()
+            ))
+
+            cursor.execute(
+                "INSERT INTO PATIENT (patient_id) VALUES (?)",
+                (cnic,)
+            )
+
+            connection.commit()
+
+        except pyodbc.IntegrityError:
+
+            connection.rollback()
+
+            QMessageBox.warning(
+                self,
+                "Warning",
+                "This CNIC or email is already registered"
+            )
+            return
+
+        except pyodbc.Error as error:
+
+            connection.rollback()
+
+            QMessageBox.warning(
+                self,
+                "Error",
+                f"Could not sign up:\n{error}"
+            )
+            return
+
+        QMessageBox.information(
+            self,
+            "Success",
+            "Sign Up is successful! Please log in"
+        )
+
+        self.open_login()
 
     def open_login(self):
-                self.log_form = Login()
-                self.log_form.show()
-                self.close()
+
+        self.log_form = Login()
+        self.log_form.show()
+        self.close()
+
     def go_back(self):
-                    self.go_back = UI()
-                    self.go_back.show()
-                    self.close()
+
+        self.start_form = UI()
+        self.start_form.show()
+        self.close()
+
 
 class Login(QtWidgets.QMainWindow):
+
     def __init__(self):
-        # Call the inherited classes __init__ method
         super(Login, self).__init__()
 
-        # Load the .ui file
         uic.loadUi('general_login.ui', self)
+
         self.login.clicked.connect(self.press_login)
         self.back.clicked.connect(self.go_back)
-        
 
     def press_login(self):
-        CNIC = self.cnic.text()
-        Password = self.password.text()
-        if CNIC=="" or Password=="":
-            QMessageBox.information(self,"Warning","Please enter all fields")
-        else:
-            sql_query = """
-                    SELECT full_name, role
-                    FROM Users
-                    WHERE cnic = ? AND password = ? and status = 'active'
-                """
-            cursor.execute(sql_query, (CNIC, Password))
-            user = cursor.fetchone()
-            if user is None:
-                QMessageBox.warning(self, "Error", "Invalid credentials")
-            else:
-                name=user[0]
-                role=user[1]
-                QMessageBox.information(self, "Success", "Login Successful")
-                if role=="doctor":
-                    self.open_doctor(CNIC,name)
-                elif role=="admin":
-                    self.open_admin(CNIC)
-                elif role=="patient":
-                    self.open_patient(CNIC,name)
-                elif role=="receptionist":
-                    self.open_receptionist(CNIC,name)
-                else:
-                    QMessageBox.information(self, "Notice", "This role is not available yet")
-                      
 
-    def open_doctor(self,CNIC,name):
+        cnic = self.cnic.text().strip()
+        password = self.password.text()
+
+        if cnic == "" or password == "":
+
+            QMessageBox.information(
+                self,
+                "Warning",
+                "Please enter all fields"
+            )
+            return
+
+        cursor.execute("""
+            SELECT full_name, role
+            FROM USERS
+            WHERE cnic = ? AND password = ? AND status = 'active'
+        """, (cnic, password))
+
+        user = cursor.fetchone()
+
+        if user is None:
+
+            QMessageBox.warning(self, "Error", "Invalid credentials")
+            return
+
+        name = user[0]
+        role = user[1]
+
+        QMessageBox.information(self, "Success", "Login Successful")
+
+        if role == "doctor":
+            self.open_doctor(cnic, name)
+
+        elif role == "admin":
+            self.open_admin(cnic)
+
+        elif role == "patient":
+            self.open_patient(cnic, name)
+
+        elif role == "receptionist":
+            self.open_receptionist(cnic, name)
+
+        else:
+            QMessageBox.information(
+                self,
+                "Notice",
+                "This role is not available yet"
+            )
+
+    def open_doctor(self, cnic, name):
+
         global doctor_window
-        doctor_window = Doctor(CNIC,name,show_start_screen)
+        doctor_window = Doctor(cnic, name, show_start_screen)
         doctor_window.show()
         self.close()
-    def open_admin(self,CNIC):
+
+    def open_admin(self, cnic):
+
         global admin_window
-        admin_window = Admin(show_start_screen,CNIC)
+        admin_window = Admin(show_start_screen, cnic)
         admin_window.show()
         self.close()
 
-    def open_patient(self,CNIC,name):
+    def open_patient(self, cnic, name):
+
         global patient_window
-        patient_window = PatientWindow(CNIC,name,connection,show_start_screen)
+        patient_window = PatientWindow(
+            cnic, name, connection, show_start_screen
+        )
         patient_window.show()
         self.close()
-                
-    def open_receptionist(self,CNIC,name):
+
+    def open_receptionist(self, cnic, name):
+
         global receptionist_window
-        receptionist_window = ReceptionistWindow(CNIC,name,show_start_screen)
+        receptionist_window = ReceptionistWindow(
+            cnic, name, show_start_screen
+        )
         receptionist_window.show()
         self.close()
 
     def go_back(self):
-                        self.go_back = UI()
-                        self.go_back.show()
-                        self.close()
+
+        self.start_form = UI()
+        self.start_form.show()
+        self.close()
+
 
 def show_start_screen():
-    # used in patient window's Logout button
+    # used by the Logout buttons in the doctor/admin/patient/receptionist windows
     global start_window
     start_window = UI()
     start_window.show()
-        
+
 
 def main():
+
     app = QApplication(sys.argv)
     app_theme.install(app)  # full-screen windows + table styling for every screen
+
     window = UI()
     window.show()
-    sys.exit(app.exec())
+
+    exit_code = app.exec()
     connection.close()
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":
