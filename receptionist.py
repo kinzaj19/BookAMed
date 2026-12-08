@@ -3,8 +3,8 @@ from datetime import datetime
 
 import pyodbc
 from PyQt6 import QtWidgets, uic
-from PyQt6.QtCore import QDate
-from PyQt6.QtGui import QColor
+from PyQt6.QtCore import QDate, QTimer
+from PyQt6.QtGui import QColor, QFont, QFontMetrics
 from PyQt6.QtWidgets import QHeaderView, QMessageBox, QTableWidgetItem
 
 import bill
@@ -90,6 +90,10 @@ class ReceptionistWindow(QtWidgets.QMainWindow):
         uic.loadUi('Receptionist.ui', self)
 
         self.welcome.setText("Good Morning " + self.name)
+        # smaller heading font so every column title fits inside its column
+        self.app_table.horizontalHeader().setStyleSheet(
+            "QHeaderView::section { background-color: #E9F1ED; border: none; border-bottom: 1px solid #C9DDD2;"
+            " padding: 8px 4px; font-weight: bold; font-size: 9pt; }")
         self.view_date.setDate(QDate.currentDate())
         self.populate_app()
 
@@ -109,12 +113,14 @@ class ReceptionistWindow(QtWidgets.QMainWindow):
     # Columns shared by the "today" view and the search view. The first six are the ones
     # the receptionist actions read (appointment id, patient id, patient name, ..., status).
     APPOINTMENT_COLUMNS = """a.appointment_id, a.patient_id, pu.full_name, du.full_name,
-                                   s.start_time, a.status, s.slot_date, i.payment_status"""
+                                   s.start_time, a.status, s.slot_date, i.payment_status, sp.name"""
     APPOINTMENT_JOINS = """FROM APPOINTMENT a
                             JOIN APPOINTMENT_SLOT s ON s.slot_id = a.slot_id
                             JOIN DOCTOR_SCHEDULE sc ON sc.schedule_id = s.schedule_id
                             JOIN USERS pu ON pu.cnic = a.patient_id
                             JOIN USERS du ON du.cnic = sc.doctor_id
+                            JOIN DOCTOR d ON d.doctor_id = sc.doctor_id
+                            JOIN SPECIALIZATION sp ON sp.specialization_id = d.specialization_id
                             LEFT JOIN CONSULTATION c ON c.appointment_id = a.appointment_id
                             LEFT JOIN INVOICE i ON i.consultation_id = c.consultation_id"""
 
@@ -153,19 +159,59 @@ class ReceptionistWindow(QtWidgets.QMainWindow):
         for row_index, row in enumerate(rows):
             self.app_table.insertRow(row_index)
             payment = "No invoice" if row[7] is None else str(row[7]).capitalize()
-            values = [row[0], row[1], row[2], row[3], row[4].strftime("%I:%M %p"), row[5],
+            values = [row[0], row[1], row[2], row[3], row[8], row[4].strftime("%I:%M %p"), row[5],
                       row[6].strftime("%d %b %Y"), payment]
             for col_index, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
-                if col_index == 7 and row[7] == 'pending':
+                item.setToolTip(str(value))   # hover to read the whole field
+                if col_index == 8 and row[7] == 'pending':
                     item.setForeground(QColor("#B3261E"))
-                elif col_index == 7 and row[7] == 'paid':
+                elif col_index == 8 and row[7] == 'paid':
                     item.setForeground(QColor("#2E7D32"))
                 self.app_table.setItem(row_index, col_index, item)
 
-        header = self.app_table.horizontalHeader()
-        for column in (1, 2, 3, 6, 7):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        self.fit_columns()
+
+    def fit_columns(self):
+        """Sizes the columns to their content, never narrower than the column title,
+        and squeezes the widest columns when the table is too narrow (hover shows the full text)."""
+        table = self.app_table
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        table.resizeColumnsToContents()
+
+        title_font = QFont(header.font())
+        title_font.setPointSize(9)
+        title_font.setBold(True)
+        metrics = QFontMetrics(title_font)
+        count = table.columnCount()
+        minimum = [metrics.horizontalAdvance(table.horizontalHeaderItem(c).text()) + 22 for c in range(count)]
+        widths = [max(table.columnWidth(c), minimum[c]) for c in range(count)]
+
+        available = table.viewport().width()
+        # too wide: squeeze the long text columns first (ids, name, doctor, specialization),
+        # the short ones (time, status, date, payment) keep their full width
+        for group in ((0, 1, 2, 3, 4), range(count)):
+            over = sum(widths) - available
+            spare = sum(widths[c] - minimum[c] for c in group)
+            if over > 0 and spare > 0:
+                cut = min(1.0, over / spare)
+                for c in group:
+                    widths[c] = round(widths[c] - (widths[c] - minimum[c]) * cut)
+        if sum(widths) < available:
+            extra = (available - sum(widths)) // count
+            widths = [w + extra for w in widths]
+
+        for column, width in enumerate(widths):
+            table.setColumnWidth(column, width)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self.fit_columns)   # after the window has its final size
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.fit_columns()
 
     def search_patients(self):
         """Looks up patients by name or CNIC and lists all their appointments with the payment status.
@@ -271,7 +317,7 @@ class ReceptionistWindow(QtWidgets.QMainWindow):
         row = self.selected_row("Cancel Appointment")
         if row is None:
             return
-        if self.cell(row, 5) != 'scheduled':
+        if self.cell(row, 6) != 'scheduled':
             QMessageBox.information(self, "Cancel Appointment", "Only scheduled appointments can be cancelled.")
             return
         self.cancel_form = CancelAppointment(self.cnic, self.name, self.on_logout, int(self.cell(row, 0)))
@@ -388,11 +434,16 @@ class BookAppointment(ReceptionistScreen):
         self.cmb_doctor.addItem("Select Doctor", None)
 
         if spec_id is not None:
-            rows = fetch_all("""SELECT d.doctor_id, u.full_name
-                                FROM DOCTOR d
-                                JOIN USERS u ON u.cnic = d.doctor_id
-                                WHERE d.specialization_id = ? AND d.status = 'active'
-                                ORDER BY u.full_name""", (spec_id,))
+            # the active/inactive status lives in USERS (the DOCTOR table has no status column)
+            try:
+                rows = fetch_all("""SELECT d.doctor_id, u.full_name
+                                    FROM DOCTOR d
+                                    JOIN USERS u ON u.cnic = d.doctor_id
+                                    WHERE d.specialization_id = ? AND u.status = 'active'
+                                    ORDER BY u.full_name""", (spec_id,))
+            except Exception as e:
+                rows = []
+                QMessageBox.critical(self, "Database error", f"The doctors could not be loaded.\n\n{e}")
             for row in rows:
                 self.cmb_doctor.addItem(row[1], row[0])
 
@@ -410,12 +461,16 @@ class BookAppointment(ReceptionistScreen):
             self.slot_layout.addWidget(QtWidgets.QLabel("Choose a doctor to see slots"), 0, 0)
             return
 
-        rows = fetch_all("""SELECT s.slot_id, s.start_time, s.status
-                            FROM APPOINTMENT_SLOT s
-                            JOIN DOCTOR_SCHEDULE sc ON sc.schedule_id = s.schedule_id
-                            WHERE sc.doctor_id = ? AND s.slot_date = ?
-                              AND s.status IN ('available', 'booked')
-                            ORDER BY s.start_time""", (doctor_id, self.date_edit.date().toPyDate()))
+        try:
+            rows = fetch_all("""SELECT s.slot_id, s.start_time, s.status
+                                FROM APPOINTMENT_SLOT s
+                                JOIN DOCTOR_SCHEDULE sc ON sc.schedule_id = s.schedule_id
+                                WHERE sc.doctor_id = ? AND s.slot_date = ?
+                                  AND s.status IN ('available', 'booked')
+                                ORDER BY s.start_time""", (doctor_id, self.date_edit.date().toPyDate()))
+        except Exception as e:
+            QMessageBox.critical(self, "Database error", f"The slots could not be loaded.\n\n{e}")
+            return
         if not rows:
             self.slot_layout.addWidget(QtWidgets.QLabel("No slots on this date"), 0, 0)
             return
